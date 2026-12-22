@@ -17,3 +17,5 @@ garage61.bin
 garage61-*.json
 /screenshots/*
 !/screenshots/brake-trace.png
+!/screenshots/brake-pressure-braking-point.jpg
+!/screenshots/brake-pressure-populated.jpg
