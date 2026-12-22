@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Engine/Engine.csproj" /><ProjectReference Include="../Iracing/Iracing.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../Desktop.Model/Desktop.Model.csproj" /></ItemGroup>
+</Project>

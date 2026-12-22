@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="Engine/Engine.csproj" />
+  <Project Path="Cli/Cli.csproj" />
+  <Project Path="Tests/Tests.csproj" />
+  <Project Path="Iracing/Iracing.csproj" />
+  <Project Path="Desktop.Model/Desktop.Model.csproj" />
+  <Project Path="Desktop/Desktop.csproj" />
+</Solution>

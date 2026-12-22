@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Garage.local.props" Condition="Exists('Garage.local.props') and '$(GARAGE61_CLIENT_ID)' == ''" />
+  <ItemGroup Condition="'$(GARAGE61_CLIENT_ID)' != ''">
+    <AssemblyMetadata Include="Garage61ClientId" Value="$(GARAGE61_CLIENT_ID)" />
+  </ItemGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>AlmostCoach.Desktop</AssemblyName>
+    <Version>1.0.0-beta.1</Version>
+    <Copyright>Copyright © 2026 Nikolai Sokol</Copyright>
+    <ApplicationIcon>Assets/app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Desktop.Model/Desktop.Model.csproj" /></ItemGroup>
+  <ItemGroup><Resource Include="Assets/app.ico" /></ItemGroup>
+</Project>
