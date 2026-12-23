@@ -14,6 +14,14 @@ public static class BrakingDetector
     public static DetectionResult Detect(Lap lap, DetectionSettings? settings = null) =>
         Scan(lap, settings).Complete();
 
+    // Partial telemetry has no circular prefix. Only return events already closed by the merge gap.
+    public static BrakingEvent[] ClosedInSegment(IEnumerable<Sample> samples, double period)
+    {
+        var scan = new LapDetection(period, new DetectionSettings(), observedLap: true);
+        foreach (var sample in samples) scan.Add(sample);
+        return scan.Accepted(false).Select(x => x.Event).ToArray();
+    }
+
     internal static LapDetection Scan(Lap lap, DetectionSettings? settings)
     {
         var detector = new LapDetection(lap.SamplePeriodSeconds, settings ?? new());

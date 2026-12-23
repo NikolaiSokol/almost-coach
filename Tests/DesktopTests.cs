@@ -6,6 +6,9 @@ internal static class DesktopTests
 {
     internal static (string Name, Action Run)[] Cases =>
     [
+        ("Desktop converts raw distances and speeds only for display", Units),
+        ("Breakdown gain and loss follow rounded timing and speed signs", DeltaColors),
+        ("Unit preference persists and follows the simulator in Auto", UnitSelection),
         ("Adjacent zones publish both traces together after the later window closes", () => Adjacent(220, false)),
         ("Adjacent zones reject two equally possible assignments", () => Adjacent(285, false)),
         ("Adjacent zones await a late third candidate", () => Adjacent(220, true)),
@@ -14,6 +17,7 @@ internal static class DesktopTests
         ("Extended zones reject a press beyond 120 m", () => Adjacent(179, false, expectPair: false)),
         ("Extended zones reject another candidate in the extended window", () => Adjacent(210, true, extraStart: 455, expectPair: false)),
         ("Extended zones reject an anchor favouring the wrong zone", () => Adjacent(210, false, 310, expectPair: false)),
+        ("Dashboard shows the reference route only offline or with a confirmed layout", Dashboard),
         ("Desktop gates start independently of SDK connection and pit state", Prerequisites),
         ("Desktop validates imported CSVs and explicitly identifies renamed references", Import),
         ("Last reference restores a confirmed layout and the original measured lap", RestoreReference),
@@ -36,7 +40,7 @@ internal static class DesktopTests
         ("An open overlay never coaches an incompatible layout and recovers automatically", MismatchWithOverlay),
         ("Closing or stopping while waiting prevents later analysis until explicitly reopened", CloseWhileWaiting),
         ("Pressure formatting rounds both values and supports zero, full pressure and empty values", PressureFormatting),
-        ("All eight overlay selections work before connection", ModuleSelection),
+        ("All 128 overlay selections work before connection", ModuleSelection),
         ("Trace closes independently and clears in the pits", TraceLifecycle),
         ("Third widget avoids both existing widgets", () =>
         {
@@ -151,6 +155,21 @@ internal static class DesktopTests
         finally { folder.Delete(true); }
     }
 
+    private static void Dashboard()
+    {
+        var state = new DesktopState();
+        Require(!state.Snapshot().ShowRoute);
+        Require(state.SetReference(Known()));
+        var offline = state.Snapshot();
+        Require(offline.ShowRoute && offline.TrackLabel == offline.ReferenceTrack && offline.CarLabel == offline.ReferenceCar);
+        state.Accept(Packet(900, Session with { Layout = Track with { Configuration = "Moto" } }));
+        var wrong = state.Snapshot();
+        Require(!wrong.ShowRoute && wrong.TrackLabel == wrong.SimulatorTrack && wrong.ReferenceDetails == wrong.ReferenceTrack);
+        state.Accept(Packet(901));
+        var ready = state.Snapshot();
+        Require(ready.ShowRoute && ready.CarLabel == ready.SimulatorCar && ready.ReferenceDetails == ready.ReferenceCar);
+    }
+
     private static void LayoutCompatibility()
     {
         var state = new DesktopState();
@@ -260,6 +279,57 @@ internal static class DesktopTests
         state.Accept(Packet(901));
         Require(!state.StartBrakingOverlay() && !state.Snapshot().Connected && !state.Snapshot().Running);
         Require(state.Snapshot().Feedback is null && state.DiagnosticRevision == revision);
+    }
+
+    private static void Units()
+    {
+        var units = new DisplayUnits(true);
+        Require(Math.Abs(units.Speed(160.9344) - 100) < .0001 && units.SpeedLabel == "mph");
+        Require(units.SpeedDelta(-5) == "-3 mph");
+        var sample = new FeedbackEvent(MatchKind.Early, -4.4, null, null, 0, 0,
+            ComparisonEvidence.UniqueMatch, null, null, []);
+        Require(units.Feedback(sample) == "14 ft early");
+        Require(default(DisplayUnits).Feedback(sample) == "4 m early");
+        Require(units.Feedback(sample with { Kind = MatchKind.Late, DeltaMetres = 10 }) == "33 ft late");
+        Require(units.Feedback(sample with { Kind = MatchKind.OnTarget }) == "On target");
+    }
+
+    private static void DeltaColors()
+    {
+        Require(BreakdownSettings.Gain(BreakdownField.Entry, "-0.001") == 1);
+        Require(BreakdownSettings.Gain(BreakdownField.Total, "+0.001") == -1);
+        Require(BreakdownSettings.Gain(BreakdownField.Exit, "0.000") == 0);
+        Require(BreakdownSettings.Gain(BreakdownField.ExitSpeed, "+4 mph") == 1);
+        Require(BreakdownSettings.Gain(BreakdownField.MinimumSpeed, "-1 km/h") == -1);
+        Require(BreakdownSettings.Gain(BreakdownField.ExitSpeed, new DisplayUnits(true).SpeedDelta(-.6)) == 0);
+    }
+
+    private static void UnitSelection()
+    {
+        var state = new DesktopState();
+        var update = Packet(1);
+        void Send(int sdk)
+        {
+            var packet = update.Packet!;
+            state.Accept(update with { Packet = packet with { Snapshot = packet.Snapshot with { DisplayUnits = sdk } } });
+        }
+        Require(!state.Snapshot().Units.Imperial);
+        Send(0);
+        Require(state.Snapshot().Units.Imperial);
+        state.Preference = UnitPreference.Metric;
+        Require(!state.Snapshot().Units.Imperial);
+        state.Preference = UnitPreference.Auto;
+        Send(1);
+        Require(!state.Snapshot().Units.Imperial);
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var settings = new UnitSettings(dir.FullName);
+            Require(settings.Load() == UnitPreference.Auto);
+            settings.Save(UnitPreference.Imperial);
+            Require(DisplayUnits.Resolve(new UnitSettings(dir.FullName).Load(), 1).Imperial);
+        }
+        finally { dir.Delete(true); }
     }
 
     private static void OverlayFeedback()
@@ -446,13 +516,17 @@ internal static class DesktopTests
 
     private static void ModuleSelection()
     {
-        foreach (OverlayModule modules in Enumerable.Range(0, 8).Select(i => (OverlayModule)i))
+        foreach (OverlayModule modules in Enumerable.Range(0, 128).Select(i => (OverlayModule)i))
         {
             var state = new DesktopState();
             state.SetReference(Known());
             state.SetBrakingEnabled(modules.HasFlag(OverlayModule.BrakingPoint));
             state.SetModuleEnabled(OverlayModule.BrakePressure, modules.HasFlag(OverlayModule.BrakePressure));
             state.SetModuleEnabled(OverlayModule.BrakeTrace, modules.HasFlag(OverlayModule.BrakeTrace));
+            state.SetModuleEnabled(OverlayModule.CornerSpeed, modules.HasFlag(OverlayModule.CornerSpeed));
+            state.SetModuleEnabled(OverlayModule.ThrottleTrace, modules.HasFlag(OverlayModule.ThrottleTrace));
+            state.SetModuleEnabled(OverlayModule.SteeringTrace, modules.HasFlag(OverlayModule.SteeringTrace));
+            state.SetModuleEnabled(OverlayModule.Breakdown, modules.HasFlag(OverlayModule.Breakdown));
             state.Toggle();
             var view = state.Snapshot();
             Require(!view.Connected && view.EnabledModules == modules && view.ActiveModules == modules &&

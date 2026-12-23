@@ -15,19 +15,30 @@ public sealed record ReferenceLap(ImportedLap Imported, string FileName)
 public enum Compatibility { Unknown, Mismatch, Confirmed }
 
 [Flags]
-public enum OverlayModule { None = 0, BrakingPoint = 1, BrakePressure = 2, BrakeTrace = 4 }
+public enum OverlayModule { None = 0, BrakingPoint = 1, BrakePressure = 2, BrakeTrace = 4, CornerSpeed = 8, ThrottleTrace = 16, SteeringTrace = 32, Breakdown = 64 }
 
 public sealed record DesktopSnapshot(
     string Connection, bool Connected, string SimulatorTrack, string SimulatorCar,
     string ReferenceTime, string ReferenceName, string ReferenceTrack, string ReferenceCar,
     bool HasReference, string? ImportError, Compatibility Compatibility, string CompatibilityText,
     OverlayModule EnabledModules, OverlayModule ActiveModules, bool CanToggle, string CoachingStatus,
-    string? Feedback, BrakePressure? Pressure, BrakeTrace? Trace)
+    string? Feedback, BrakePressure? Pressure, BrakeTrace? Trace, CornerResult? Speed = null, CornerResult? Throttle = null)
 {
+    public DisplayUnits Units { get; init; }
+    public string TrackLabel => Connected ? SimulatorTrack : HasReference ? ReferenceTrack : "Choose a reference lap";
+    public string CarLabel => Connected ? SimulatorCar : HasReference ? ReferenceCar : "";
+    public bool ShowRoute => HasReference && (!Connected || Compatible);
+    public string? ReferenceDetails => !Connected || !HasReference ? null :
+        !Compatible ? ReferenceTrack : ReferenceCar.Length > 0 && ReferenceCar != SimulatorCar ? ReferenceCar : null;
     public bool BrakingEnabled => EnabledModules.HasFlag(OverlayModule.BrakingPoint);
     public bool Running => ActiveModules != OverlayModule.None;
+    public string SummaryStatus { get; init; } = "";
+    public bool HasSummaryData { get; init; }
     public string ActionLabel => Running ? "Stop overlay" : "Start overlay";
     public bool Compatible => Compatibility == Compatibility.Confirmed;
+    public string? CornerNotice { get; init; }
+    public CornerResult? Steering { get; init; }
+    public CornerReview? Breakdown { get; init; }
 }
 
 public sealed class DesktopState
@@ -44,11 +55,70 @@ public sealed class DesktopState
     private OverlayModule enabledModules = OverlayModule.BrakingPoint;
     private OverlayModule activeModules;
     private bool Running => activeModules != OverlayModule.None;
+    private bool backgroundSummary;
+    private bool AnalysisRequested => !shutDown && (Running || backgroundSummary) && reference != null;
+    private LiveState? analysisState;
+
+    public void SetBackgroundSummary(bool enabled)
+    {
+        if (shutDown || backgroundSummary == enabled) return;
+        backgroundSummary = enabled;
+        if (!enabled && !Running)
+        {
+            FinishSummary();
+            ResetCoaching(null);
+        }
+        AddDiagnostic(enabled ? "Background summary enabled." : "Background summary disabled.");
+    }
     private bool shutDown;
     private LiveCoaching? coach;
-    private string? feedback;
+    private FeedbackEvent? feedback;
+    private int? sdkUnits;
+    public UnitPreference Preference { get; set; }
+    private DisplayUnits Units => DisplayUnits.Resolve(Preference, sdkUnits);
     private BrakePressure? pressure;
     private BrakeTrace? trace;
+    private CornerResult? speed;
+    private CornerResult? throttle;
+    private CornerResult? steering;
+    private CornerReview? breakdown;
+    private bool hasReferenceWheel;
+    private readonly Queue<(CornerReview Review, PassLink Pass)> reviews = new();
+    private readonly Queue<(MeasuredLap Lap, double Finish)> measuredLaps = new();
+    private bool summaryDirty;
+    private Func<SessionSummary>? pendingSummary;
+    public Func<SessionSummary>? TakeSummary(bool includeCurrent = false)
+    {
+        if (includeCurrent) FinishSummary();
+        var pending = pendingSummary;
+        pendingSummary = null;
+        return pending;
+    }
+
+    private void FinishSummary()
+    {
+        if (!summaryDirty || reviewSession is not { } identity || reference == null) return;
+        summaryDirty = false;
+        var laps = measuredLaps.Select(x => x.Lap).ToArray();
+        var corners = CornerReviews();
+        var links = reviews.Where(x => x.Review.Timing != null).Select(x => x.Pass).ToArray();
+        var finishes = measuredLaps.Select(x => new FinishLink(x.Finish, x.Lap.Seconds)).ToArray();
+        var ended = DateTimeOffset.Now;
+        var claim = reference.Imported.Claim;
+        string name = claim?.Driver ?? reference.FileName;
+        var telemetry = reference.Imported.Telemetry;
+        pendingSummary = () => SessionSummary.Create(ended, TrackText(identity.Session.Layout),
+            identity.Session.Car ?? "Unknown car", name, claim?.LapTime.TotalSeconds, laps, corners,
+            identity.Session.TrackLengthMetres, telemetry) with
+        {
+            Recording = new RecordingLink(identity.Session.SessionId, identity.Session.SubSessionId,
+                identity.Number, RecordingLink.ReferenceKey(telemetry), links, finishes)
+        };
+    }
+    public CornerReview[] CornerReviews() => reviews.Select(x => x.Review).ToArray();
+    private (LiveSession Session, int Number)? reviewSession;
+    private string? cornerNotice;
+    private bool hasReferenceGas;
     private string? coachingState;
     private string? lastConnectionStatus;
     private Compatibility lastCompatibility;
@@ -68,14 +138,27 @@ public sealed class DesktopState
             session is { } live ? TrackText(live.Layout) : "—", session?.Car ?? "—",
             claim?.LapTime.ToString(@"mm\:ss\.fff") ?? "—",
             claim?.Driver ?? reference?.FileName ?? "No reference imported",
-            layout is not null ? TrackText(layout) : "Import a Garage61 lap to compare braking points.",
+            layout is not null ? TrackText(layout) : "Import a Garage 61 lap to compare your driving.",
             claim?.Car ?? "", reference is not null, importError, compatibility,
             compatibility switch
             {
                 Compatibility.Confirmed => "Track compatibility confirmed",
                 Compatibility.Mismatch => "Reference and simulator layouts differ",
                 _ => "Track compatibility unknown"
-            }, enabledModules, activeModules, Running || CanOpenOverlay(), status, feedback, pressure, trace);
+            }, enabledModules, activeModules, Running || CanOpenOverlay(), status,
+            feedback is null ? null : Units.Feedback(feedback), pressure, trace, speed, throttle)
+        {
+            Units = Units,
+            Steering = steering,
+            SummaryStatus = SummaryStatus(compatibility),
+            HasSummaryData = summaryDirty || pendingSummary != null,
+            Breakdown = breakdown,
+            CornerNotice = !backgroundSummary && (enabledModules & (OverlayModule.CornerSpeed | OverlayModule.ThrottleTrace | OverlayModule.SteeringTrace | OverlayModule.Breakdown)) == 0
+                ? null : cornerNotice ?? (reference != null && !hasReferenceGas && enabledModules.HasFlag(OverlayModule.ThrottleTrace)
+                    ? "Throttle trace needs a reference with Throttle data."
+                    : reference != null && !hasReferenceWheel && enabledModules.HasFlag(OverlayModule.SteeringTrace)
+                    ? "For steering, reimport a lap with SteeringWheelAngle data." : null)
+        };
     }
 
     public bool SetReference(ReferenceLap lap, Layout? identification = null)
@@ -94,8 +177,16 @@ public sealed class DesktopState
             return false;
         }
 
-        Stop();
+        Stop(force: true);
         reference = lap;
+        var samples = lap.Imported.Telemetry.Samples;
+        cornerNotice = samples.Any(s => s.SpeedMps == null || s.YawRate == null)
+            ? "For corner analysis, reimport a lap with Speed and YawRate data." : null;
+        hasReferenceGas = samples.Any(s => s.Throttle != null);
+        hasReferenceWheel = samples.Any(s => s.SteeringRadians != null);
+        reviews.Clear();
+        measuredLaps.Clear();
+        reviewSession = null;
         layout = candidate;
         importError = null;
         AddDiagnostic($"Reference validated · {lap.FileName} · {TrackText(candidate)}" +
@@ -132,6 +223,10 @@ public sealed class DesktopState
             OverlayModule.BrakingPoint => "Braking point",
             OverlayModule.BrakePressure => "Brake pressure",
             OverlayModule.BrakeTrace => "Brake trace",
+            OverlayModule.CornerSpeed => "Corner speed",
+            OverlayModule.ThrottleTrace => "Throttle trace",
+            OverlayModule.SteeringTrace => "Steering trace",
+            OverlayModule.Breakdown => "Corner breakdown",
             _ => throw new ArgumentOutOfRangeException(nameof(module))
         };
         AddDiagnostic($"{name} {(enabled ? "enabled" : "disabled")}.");
@@ -151,7 +246,7 @@ public sealed class DesktopState
             return false;
 
         activeModules = enabledModules;
-        coachingState = AnalysisStatus(GetCompatibility());
+        if (coach == null) coachingState = AnalysisStatus(GetCompatibility());
         AddDiagnostic($"Overlay opened · {coachingState}");
         return true;
     }
@@ -168,6 +263,10 @@ public sealed class DesktopState
             return;
         }
         activeModules &= ~module;
+        if (module == OverlayModule.CornerSpeed) speed = null;
+        if (module == OverlayModule.ThrottleTrace) throttle = null;
+        if (module == OverlayModule.SteeringTrace) steering = null;
+        if (module == OverlayModule.Breakdown) breakdown = null;
         if (module == OverlayModule.BrakingPoint)
             feedback = null;
         if (module == OverlayModule.BrakeTrace)
@@ -203,6 +302,11 @@ public sealed class DesktopState
         {
             if (update.Kind == SdkUpdateKind.Disconnected)
             {
+                FinishSummary();
+                // Offline test sessions reuse (0, 0) across simulator launches.
+                // Keep the finished review accessible until new measurements arrive.
+                if (reviewSession is { Session.SessionId: 0, Session.SubSessionId: 0 })
+                    reviewSession = null;
                 connected = false;
                 session = null;
                 sessionKey = null;
@@ -218,17 +322,19 @@ public sealed class DesktopState
         }
 
         connected = true;
+        sdkUnits = packet.Snapshot.DisplayUnits;
         fresh = true;
         var key = (packet.Frame.SessionNumber, packet.Frame.TickRate);
         if (session != packet.Session || sessionKey != key)
         {
+            FinishSummary();
             session = packet.Session;
             sessionKey = key;
             ResetCoaching(AnalysisStatus(GetCompatibility()));
             AddDiagnostic($"Simulator session {key.SessionNumber} · {TrackText(session.Layout)} · {session.Car ?? "Unknown car"}");
             UpdateCompatibility();
         }
-        if (!Running)
+        if (!AnalysisRequested)
             return;
         var compatibility = GetCompatibility();
         if (!CanAnalyze(compatibility))
@@ -239,6 +345,25 @@ public sealed class DesktopState
 
         coach ??= new LiveCoaching(reference!.Imported.Telemetry, layout!);
         var result = coach.Add(packet.Session, packet.Frame);
+        analysisState = result.State;
+        if (result.State == LiveState.OffTrack && !packet.Frame.IsReplay)
+            FinishSummary();
+        if (result.CompletedLap != null || result.Corner != null)
+        {
+            var identity = (packet.Session, packet.Frame.SessionNumber);
+            if (reviewSession != identity)
+            {
+                reviews.Clear();
+                measuredLaps.Clear();
+                reviewSession = identity;
+            }
+            if (result.CompletedLap is { } lap)
+            {
+                if (measuredLaps.Count >= 1000) measuredLaps.Dequeue();
+                measuredLaps.Enqueue((lap, packet.Frame.SessionTime));
+            }
+            summaryDirty = true;
+        }
         if (result.State != LiveState.Coaching)
             ClearFeedback();
         string state = result.State switch
@@ -265,12 +390,25 @@ public sealed class DesktopState
                 $"reported {correction.Reported:R} → used {correction.Applied:R}");
         foreach (var diagnostic in result.PublicationDiagnostics)
             AddDiagnostic(diagnostic);
+        if (result.Corner is { } corner)
+        {
+            if (reviews.Count >= 1000) reviews.Dequeue();
+            var review = CornerReview.Measure(packet.Frame.Lap, corner);
+            reviews.Enqueue((review, PassLink.From(review.Section, packet.Frame)));
+            if (activeModules.HasFlag(OverlayModule.Breakdown)) breakdown = review;
+            if (activeModules.HasFlag(OverlayModule.SteeringTrace)) steering = corner.Steering.Count > 0 ? corner : null;
+            if (activeModules.HasFlag(OverlayModule.CornerSpeed)) speed = corner;
+            if (activeModules.HasFlag(OverlayModule.ThrottleTrace)) throttle = corner.Throttle.Count > 0 ? corner : null;
+            if (speed != null || throttle != null || steering != null)
+                AddDiagnostic($"Corner {corner.Window.Number} · {corner.Window.EntryMetres:F0}–{corner.Window.ExitMetres:F0} m · " +
+                    $"min {corner.Driver.MinimumKmh:F1}/{corner.Reference.MinimumKmh:F1} · exit {corner.Driver.ExitKmh:F1}/{corner.Reference.ExitKmh:F1} km/h · throttle {corner.Throttle.Count} points");
+        }
         LiveFeedback? previousZone = null;
         foreach (var item in result.Feedback)
         {
             var entry = item.Result;
             if (activeModules.HasFlag(OverlayModule.BrakingPoint) && entry.Kind != MatchKind.Ambiguous)
-                feedback = FeedbackText.Format(entry);
+                feedback = entry;
             if (activeModules.HasFlag(OverlayModule.BrakePressure) && entry.Pressure is { } pair)
                 pressure = pair;
             if (activeModules.HasFlag(OverlayModule.BrakeTrace) && entry.Trace is { } curves)
@@ -286,13 +424,31 @@ public sealed class DesktopState
     private bool CanOpenOverlay() => !shutDown && reference is not null && enabledModules != OverlayModule.None;
 
     private bool CanAnalyze(Compatibility compatibility) =>
-        Running && connected && fresh && compatibility == Compatibility.Confirmed;
+        AnalysisRequested && connected && fresh && compatibility == Compatibility.Confirmed;
+
+    private string SummaryStatus(Compatibility compatibility)
+    {
+        if (!backgroundSummary) return Running ? "Overlay only · available until app closes" : "Analyze without overlays and save the latest review.";
+        if (reference == null) return "Background · import a reference";
+        if (!connected) return "Background · waiting for iRacing";
+        if (!fresh) return "Background · waiting for telemetry";
+        if (compatibility == Compatibility.Mismatch) return "Paused · track mismatch";
+        if (compatibility != Compatibility.Confirmed) return "Background · checking track";
+        if (cornerNotice != null) return "Lap times only · reimport for corner analysis";
+        return analysisState switch
+        {
+            LiveState.Coaching => "Background analysis active",
+            LiveState.OffTrack => "Background · waiting for track entry",
+            _ => "Background · waiting for continuous driving"
+        };
+    }
 
     private string StartStatus()
     {
         if (reference is null)
             return importError is null ? "Import a reference to get started." : "Import a valid reference to get started.";
-        return enabledModules != OverlayModule.None ? "Ready to open overlay" : "Enable an overlay module to start.";
+        return enabledModules != OverlayModule.None ? "Ready to open overlay" :
+            backgroundSummary ? "Overlays are optional for Session Summary." : "Enable an overlay module to start.";
     }
 
     private string AnalysisStatus(Compatibility compatibility)
@@ -327,24 +483,30 @@ public sealed class DesktopState
         AddDiagnostic($"Track compatibility · {current}");
     }
 
-    private void Stop()
+    private void Stop(bool force = false)
     {
+        FinishSummary();
+        bool keepAnalyzing = !force && backgroundSummary && !shutDown;
         if (Running)
-            AddDiagnostic("Coaching stopped.");
+            AddDiagnostic(keepAnalyzing ? "Overlay closed. Background summary remains enabled." : "Coaching stopped.");
         activeModules = OverlayModule.None;
-        ResetCoaching(null);
+        if (keepAnalyzing) ClearFeedback();
+        else ResetCoaching(null);
     }
 
     private void ResetCoaching(string? state)
     {
         coach?.Disconnect();
         coach = null;
+        analysisState = null;
         ClearFeedback();
         coachingState = state;
     }
 
     private void ClearFeedback()
     {
+        speed = throttle = steering = null;
+        breakdown = null;
         feedback = null;
         pressure = null;
         trace = null;

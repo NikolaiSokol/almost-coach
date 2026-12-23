@@ -4,7 +4,11 @@
  Width="680" Height="470" MinWidth="370" MinHeight="260" WindowStartupLocation="CenterOwner"
  Background="{StaticResource BackgroundBrush}" Foreground="{StaticResource TextBrush}" FontFamily="Segoe UI" FontSize="13">
   <DockPanel Margin="20">
-    <TextBlock DockPanel.Dock="Top" Text="Diagnostics" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12"/>
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+      <Button DockPanel.Dock="Right" Content="Save corner report" Click="SaveCorners"
+              ToolTip="Save up to 1,000 recent comparisons, even if the corner widgets are hidden."/>
+      <TextBlock Text="Diagnostics" FontSize="23" FontWeight="SemiBold"/>
+    </DockPanel>
     <TextBox x:Name="Entries" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12"
              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="10"
              Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextBrush}"

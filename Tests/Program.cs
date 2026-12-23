@@ -152,7 +152,7 @@ var tests = new (string Name, Action Run)[]
     })
 };
 
-tests = [.. tests, .. StreamingTests.Cases, .. LiveTests.Cases, .. DesktopTests.Cases, .. GarageTests.Cases];
+tests = [.. tests, .. StreamingTests.Cases, .. LiveTests.Cases, .. DesktopTests.Cases, .. GarageTests.Cases, .. CornerTests.Cases, .. RecordingTests.Cases];
 int failures = 0;
 foreach (var (name, run) in tests)
 {

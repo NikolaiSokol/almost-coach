@@ -8,7 +8,7 @@
 
 Download **ALMOST-COACH.exe** from the desired [GitHub release](https://github.com/NikolaiSokol/almost-coach/releases) for Windows x64. The standalone build includes the .NET runtime. The beta is unsigned and Windows may display a warning. Verify the source and compare `Get-FileHash .\ALMOST-COACH.exe` with the release's `.sha256` file before launching.
 
-Double-click the EXE. Import a reference, enable at least one widget and select **Start overlay**. You can position the widgets before launching iRacing. The app stores settings and the last imported reference in your Windows profile. Hover over **v1.0 Beta** to see the exact build version.
+Double-click the EXE. Import a reference, enable at least one widget and select **Start overlay**. You can position the widgets before launching iRacing. The app stores settings and the last imported reference in your Windows profile. Hover over **v1.1 Beta** to see the exact build version.
 
 ## Package the desktop app
 
@@ -22,7 +22,7 @@ With the .NET 10 SDK installed, run this in PowerShell from the repository root 
 
 The script builds the solution, runs the test suite and writes `artifacts/ALMOST-COACH.exe` and its SHA-256 checksum. The source archive does not include the executable.
 
-Pushing a version tag such as `v1.0.0-beta.1` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
+Pushing a version tag such as `v1.1.0-beta.2` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
 
 ## Build and test
 
@@ -100,10 +100,12 @@ dotnet run --project Desktop
 
 The desktop restores the last successful import on launch. It saves the reference filename, confirmed layout if supplied, sample period, lap fractions and pedal values in `%LOCALAPPDATA%\ALMOST COACH\last-reference.json`. Moving the CSV is safe. Import again to pick up edits. Delete this settings file while the app is closed to forget the lap.
 
-1. Select **Import CSV** and choose the original Garage61 CSV on your computer, or select **Import from Garage 61** to find a lap online. If the filename lacks track information, confirm the track and configuration in the import dialog.
+The widget cards show static examples. Only floating overlays display your live measurements. The track outline comes from the reference GPS data and hides when the connected layout is unconfirmed or incompatible.
+
+1. Select **Import CSV** and choose the original Garage61 CSV on your computer, or select **Garage 61** to find a lap online. If the filename lacks track information, confirm the track and configuration in the import dialog.
 2. Enable any combination of **Braking point**, **Brake pressure** and **Brake trace**, and select **Start overlay**. You can open, position, or close the widgets with iRacing disconnected. The main window stays open and the widgets start with em dashes.
 3. Enter iRacing. The application automatically connects and shows the track, car, and compatibility in the main window. On a compatible layout, coaching starts once continuous forward on-track telemetry is available. Braking zones need enough observed telemetry to give feedback, including on the out-lap.
-4. The widgets stay open with em dashes in the pits, on an incompatible layout, or after a disconnect. Coaching resumes when conditions are met again. Closing one widget leaves the others running. Select **Stop overlay** or close the last widget to stop analysis until the next explicit start.
+4. The widgets stay open with em dashes in the pits, on an incompatible layout, or after a disconnect. Coaching resumes when conditions are met again. Closing one widget leaves the others running. **Stop overlay** closes all widgets. Background analysis continues if **Session Summary** is on.
 5. Open **Diagnostics** for recent connection, compatibility, continuity, and comparison entries.
 
 **Brake pressure** shows **YOU** and **REFERENCE** as whole percentages from the peak recorded brake input of the same completed, uniquely matched application. Ambiguity and unmatched events leave the last valid pressure reading visible until a new pressure pair or a coaching reset. The readings describe the normalized brake input, with no recommendation about how much pressure to apply.
@@ -136,7 +138,7 @@ Start coaching before driving through the save point in solo practice. Save whil
 
 **Search and lap links are limited to your laps and your teammates’ laps.** For a driver outside your team, download the lap CSV from the Garage 61 website if the driver allows exports. Keep the original filename and select **Import CSV** in the main window.
 
-Select **Import from Garage 61** in the Reference lap section. Choose **Connect Garage 61** and approve access in your browser.
+Select **Garage 61** in the Reference lap section. Choose **Connect Garage 61** and approve access in your browser.
 
 Type part of the track name and select a layout. Choose a car or **All cars**. The session filter starts at **All setups** and remembers your last choice (**Fixed**, **Open** or **All setups**) in your Windows profile. Fixed means the session required a fixed setup. Using a default setup in an open session still counts as Open.
 
@@ -150,10 +152,72 @@ The app uses the system browser and a temporary loopback listener at http://127.
 
 ## Garage 61 access
 
-Use **Import CSV** for offline comparison. **Import from Garage 61** is optional and available for non-commercial use. Search and lap links are limited to your own laps and your teammates’ laps. For other drivers, use a CSV export only where permitted.
+Use **Import CSV** for offline comparison. **Garage 61** is optional and available for non-commercial use. Search and lap links are limited to your own laps and your teammates’ laps. For other drivers, use a CSV export only where permitted.
 
 ALMOST COACH is an independent project. Thanks to the Garage 61 team for providing API access. The code license grants no rights to their services, credentials or other drivers’ data. Respect sharing permissions, caching and rate limits. Do not use this integration to bulk-download laps or bypass access controls.
 
 ## License
 
 Copyright © 2026 Nikolai Sokol. ALMOST COACH is distributed under the [GNU General Public License version 3 only](../LICENSE) (GPL-3.0-only), without warranty. The bundled .NET runtime is covered by its [own license](../DOTNET-LICENSE.txt).
+
+## Corner Analysis · local 1.1 beta
+
+Enable **Corner speed** or **Throttle trace** under **Corner Analysis**. Reimport older references once if prompted. Use a full Garage 61 lap with Speed, YawRate and Throttle. Corner comparisons work in lift-only turns and flat-out bends. Drive through an entire section to see a result.
+
+* **Min** compares the lowest speeds through the same section. Each minimum may occur at a different position.
+* **Exit** compares speeds at the same estimated exit point. Both readings use the selected speed unit.
+* **Throttle trace** shows your throttle in lime and the reference in grey. Zero metres marks the start of the common section. A rise farther to the right means throttle was applied later along the track. Hold Ctrl and scroll to resize.
+* **Brake trace** keeps its existing time alignment from each brake onset.
+
+Diagnostics show the detected section boundaries, speeds and number of throttle points. The section number is local to the selected reference. Continuous turns in the same direction can share a section. An estimated exit is not an official circuit marker.
+
+### Steering and post-drive review
+
+**Steering trace** shows the signed steering wheel angle in degrees against distance. Both charts share the same section and horizontal scale. Use Ctrl + wheel to resize. Reimport older laps to include SteeringWheelAngle.
+
+You can leave the charts off. Run any widget, then select **Diagnostics → Save corner report** before closing ALMOST COACH or changing references. The report includes up to 1,000 recent measurements. Compare minimum speed, exit speed and the distance to sustained 10% and 95% throttle. Both wheel angles are sampled where the reference reached sustained 95%. Blank cells indicate unavailable measurements. Short pedal blips are ignored. Section numbers follow the reference and can differ from official circuit numbering.
+### Units
+
+Open the settings gear in the title bar for **Units** and **Diagnostics**. **Auto** follows the live iRacing display setting when available and defaults to metric. **Metric** shows km/h and metres. **Imperial** shows mph and feet. The app remembers your choice. Session Summary uses the same speed units and keeps its own map location selector (km, mi or %).
+
+### Corner Breakdown
+
+Enable **Corner Breakdown** on its own for a quick read after each corner. Open the gear on the **Corner Breakdown** card, toggle any combination of fields and check the example. **Apply** saves your selection across restarts. **Defaults** selects all four times. You can change the selection while the overlay is running.
+
+The large number is your time relative to the reference through the measured section. Red +0.120 means you lost 0.120 seconds. Green -0.120 means you gained that much. Entry, Mid and Exit cover equal thirds of the same distance for both laps. Mid may differ from the geometric apex.
+
+Optional rows compare minimum and exit speeds. Higher speed is green and lower speed is red. A higher speed alone does not guarantee a faster corner. All deltas that round to zero are white. A dash means the measurement is unavailable. Use **Throttle trace** or the saved corner report to investigate throttle differences.
+
+### Session Summary
+
+Use **Review** to switch between three views. Focus highlights up to three recurring losses. Pace opens by default when there are timed sections but no recurring loss. It shows median time relative to the reference, including after one pass. Consistency shows the median absolute deviation of section times from your median. A smaller value means more repeatable driving, even if you are slower than the reference.
+
+Each section counts its own completed timed passes, including practice repeats. Pace fades 1–2 passes. Consistency needs 3 and fades 3–5. A grey stretch has no qualifying measurement for that view. Hover a coloured section for details or a row to pick it out on the map. With no GPS the table still works. The bars compare magnitudes within the current view. Map colours use fixed scales across sessions.
+
+Turn on **Session Summary**, load a compatible reference and drive. Leave the app running or minimized. No widgets are required. The status below the switch shows whether the app is waiting or analyzing. Select **?** for help. **Review** opens the latest results once a measured corner or full lap is available. No window opens automatically. The next stint in the same simulator session continues the totals.
+
+The switch is on by default and keeps one local summary across restarts. Your choice is remembered if you turn it off. Switching it off records your preference before deleting the saved copy. If another app holds the report open, a warning tells you the file remains on disk. The app ignores that file while the switch is off. Running widgets still build a review in memory until you close the app. To stop all analysis, turn off Session Summary and close the overlays.
+
+Pit stops and brief telemetry stalls preserve session totals. In offline testing, iRacing may reuse both session IDs. When both are zero, a full SDK disconnect separates the next run from the previous review. If the status says **Lap times only**, reimport a reference with Speed and YawRate to enable corner analysis.
+
+Best and Potential use uninterrupted finish-line to finish-line laps. Potential adds the fastest time for each distance third over at least two full laps. These are measured times, without official incident or lap validity checks. A dash means there is insufficient data.
+
+Recurring time loss shows the three largest recurring median losses in driving order. Amber marks the largest loss. Each section needs at least three timed passes with a majority slower than the reference. Check the phase and speed differences for context. Individual passes count even on partial laps and repeated practice attempts. Consistency compares recent passes and highlights the section with the widest typical variation.
+
+### Finding a corner in Review
+
+Choose **km**, **mi** or **%** beside Recurring time loss. The selection is remembered separately from the summary. Each location is the distance from start/finish to the first minimum reference speed inside the measured window. The time difference covers the entire highlighted window. These locations are independent of official sectors and turn numbers.
+
+With a complete Lat/Lon reference, the red arrow marks start/finish and points in the direction of travel. Green lines show where time was lost repeatedly. Hover over a loss or a consistency note to isolate that section. Older saved summaries retain numeric labels. Reimport a pre-map reference once for GPS support on the next drive. New summaries still show distances without GPS.
+
+## Racing lines
+
+**Review** works immediately after startup if the last summary was saved. During a drive, it becomes available after a measured corner or full lap. To analyze a separate recording, load a matching reference and choose **Review .ibt** or **Open .ibt** in Session Summary. This works with iRacing closed and the summary switch off. It uses the latest measured session in that file and does not replace your saved report. The displayed date comes from the recording's modification time.
+
+Scroll over the line to zoom up to 24×, drag to pan and choose **Fit** to reset. Switching passes preserves the view. Moving to another section fits its entire line.
+
+Enable disk telemetry in iRacing before the session. Keep the original GPS reference loaded. In **Review**, select **Pace** to see all measured sections. Click a highlighted segment or a section row. The first click checks the latest 64 `.ibt` files in Documents/iRacing/telemetry. If the recording is elsewhere or several recordings match, use **Choose .ibt**. If iRacing is still writing, wait for it to finish and reopen Review. Summaries saved before this feature lack the required pass identifiers.
+
+Use the upper arrows to move between available sections. **Lap** steps through individual passes, including partial laps. **Best** picks the fastest measured complete lap available for this section. **Typical** requires three valid GPS passes. Lime shows your median lateral position, the band spans the 10th to 90th percentiles and blue shows the reference. A median can combine positions from several laps. The arrows show travel direction.
+
+**Show details** plots brake and throttle by track position. Earlier pedal inputs are not necessarily faster. A dash means no reliable comparison. The summary stores timing and matching identifiers locally when enabled. The app reads the original recording on demand and never copies or deletes it.

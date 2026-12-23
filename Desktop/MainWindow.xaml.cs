@@ -19,6 +19,12 @@ public partial class MainWindow : Window
     private readonly string settingsFolder;
     private readonly ResetTestCapture? resetTest;
     private readonly ReferenceStore references;
+    private readonly BreakdownSettings breakdownSettings;
+    private readonly UnitSettings unitSettings;
+    private UnitPreference preference;
+    private readonly SummaryStore summaries;
+    private SessionSummary? summary;
+    private BreakdownField breakdownFields;
     private readonly GarageClient garage;
     private Task pendingSave = Task.CompletedTask;
     private Task? listener;
@@ -35,7 +41,27 @@ public partial class MainWindow : Window
         this.settingsFolder = settingsFolder;
         garage = new GarageClient(GarageLogin.Http, settingsFolder);
         references = new ReferenceStore(settingsFolder);
+        breakdownSettings = new BreakdownSettings(settingsFolder);
+        breakdownFields = breakdownSettings.Load();
         InitializeComponent();
+        unitSettings = new UnitSettings(settingsFolder);
+        preference = unitSettings.Load();
+        model.SetUnits(preference);
+        UpdateUnitsLabel();
+        summaries = new SummaryStore(settingsFolder);
+        try
+        {
+            bool enabled = summaries.Enabled;
+            KeepSummary.IsChecked = enabled;
+            model.SetBackgroundSummary(enabled);
+            SetSummary(summaries.Load());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            SummaryNotice.Text = "Could not load the saved summary.";
+            SummaryNotice.Visibility = Visibility.Visible;
+        }
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height - 16);
         DataContext = model;
         if (Environment.GetCommandLineArgs().Contains("--active-reset-test"))
         {
@@ -46,12 +72,16 @@ public partial class MainWindow : Window
         model.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(model.View))
+            {
+                UpdateReviewButton();
                 SyncOverlays();
+            }
         };
         SourceInitialized += (_, _) => DarkCaption(this);
         timer.Tick += (_, _) =>
         {
             model.Refresh();
+            CollectSummary();
             diagnostics?.Refresh();
         };
     }
@@ -181,12 +211,173 @@ public partial class MainWindow : Window
 
     private void OnToggle(object sender, RoutedEventArgs e) => model.Toggle();
 
+    private void SetSummary(SessionSummary? value)
+    {
+        summary = value;
+        UpdateReviewButton();
+    }
+
+    private void UpdateReviewButton()
+    {
+        bool hasReport = summary != null || model.View.HasSummaryData;
+        OpenRecording.Visibility = hasReport ? Visibility.Visible : Visibility.Collapsed;
+        OpenRecording.IsEnabled = model.LoadedReference != null;
+        ReviewButton.Content = hasReport ? "Review" : replay != null ? "Cancel" : "Review .ibt";
+        ReviewButton.ToolTip = model.View.HasSummaryData ? "Review completed corners and laps."
+            : summary == null ? replay != null ? "Cancel recording analysis." : "Review an iRacing recording against your reference lap."
+            : $"{summary.Track} · {summary.Ended.LocalDateTime:g}";
+    }
+
+    private void CollectSummary(bool includeCurrent = false)
+    {
+        if (model.TakeSummary(includeCurrent) is not { } latest) return;
+        SetSummary(latest);
+        if (KeepSummary.IsChecked == true) SaveSummary();
+    }
+
+    private void ShowSummaryHelp(object sender, RoutedEventArgs e) => SummaryHelpPopup.IsOpen = true;
+
+    private void ChangeSummary(object sender, RoutedEventArgs e)
+    {
+        bool enabled = KeepSummary.IsChecked == true;
+        model.SetBackgroundSummary(enabled);
+        try
+        {
+            SummaryNotice.Visibility = Visibility.Collapsed;
+            if (enabled) summaries.Enable();
+            else if (!summaries.Disable())
+            {
+                SummaryNotice.Text = "Summary off. Could not delete the saved report.";
+                SummaryNotice.Visibility = Visibility.Visible;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SummaryNotice.Text = "Setting changed for this run only. Check folder permissions.";
+            SummaryNotice.Visibility = Visibility.Visible;
+            return;
+        }
+        if (enabled) SaveSummary();
+        CollectSummary();
+    }
+
+    private void SaveSummary()
+    {
+        try
+        {
+            summaries.Save(summary);
+            SummaryNotice.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SummaryNotice.Text = "Could not update the saved summary.";
+            SummaryNotice.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void UpdateUnitsLabel() =>
+        UnitsLabel.Text = $"Units · {model.View.Units.SpeedLabel}";
+
+    private void ShowSettings(object sender, RoutedEventArgs e)
+    {
+        foreach (System.Windows.Controls.RadioButton choice in UnitChoices.Children)
+            choice.IsChecked = choice.Tag.ToString() == preference.ToString();
+        SettingsPopup.IsOpen = true;
+    }
+
+    private void ChooseUnits(object sender, RoutedEventArgs e)
+    {
+        SettingsPopup.IsOpen = false;
+        var choice = (System.Windows.Controls.RadioButton)sender;
+        preference = Enum.Parse<UnitPreference>((string)choice.Tag);
+        model.SetUnits(preference);
+        UpdateUnitsLabel();
+        try { unitSettings.Save(preference); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "Units applied for this session only. Could not save the settings.", Title);
+        }
+    }
+
+    private void ReviewSession(object sender, RoutedEventArgs e)
+    {
+        CollectSummary(includeCurrent: true);
+        if (summary != null) ShowReport(summary, model.LoadedReference?.Imported.Telemetry);
+        else OpenRecordingClick(sender, e);
+    }
+
+    private CancellationTokenSource? replay;
+
+    private async void OpenRecordingClick(object sender, RoutedEventArgs e)
+    {
+        if (replay != null) { replay.Cancel(); return; }
+        if (model.LoadedReference is not { } reference)
+        {
+            MessageBox.Show(this, "Load a reference from Garage 61 or CSV first, then select an iRacing .ibt recording.",
+                "Review a recording", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var layout = model.ReferenceLayout;
+        var dialog = new OpenFileDialog { Filter = "iRacing telemetry|*.ibt",
+            InitialDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "iRacing", "telemetry") };
+        if (dialog.ShowDialog(this) != true) return;
+        var path = dialog.FileName;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+        replay = stop;
+        OpenRecording.Content = "Cancel";
+        UpdateReviewButton();
+        try
+        {
+            var report = await Task.Run(() => RecordingReplay.Open(path, reference, layout, stop.Token), stop.Token);
+            stop.Token.ThrowIfCancellationRequested();
+            ShowReport(report, reference.Imported.Telemetry, path);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (!stop.IsCancellationRequested) MessageBox.Show(this, ex.Message, "Open recording", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        finally { replay = null; OpenRecording.Content = "Open .ibt"; UpdateReviewButton(); }
+    }
+
+    private void ShowReport(SessionSummary report, Lap? reference, string? path = null)
+    {
+        new SummaryWindow(report, model.View.Units,
+            summaries.LoadUnit(model.View.Units.Imperial ? DistanceUnit.Miles : DistanceUnit.Kilometres), unit =>
+        {
+            try { summaries.SaveUnit(unit); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                SummaryNotice.Text = "Could not save distance units.";
+                SummaryNotice.Visibility = Visibility.Visible;
+            }
+        }, reference) { Owner = this, RecordingPath = path }.ShowDialog();
+    }
+
+    private void CustomizeBreakdown(object sender, RoutedEventArgs e)
+    {
+        var dialog = new BreakdownWindow(breakdownFields, model.View.Units) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        breakdownFields = dialog.Fields;
+        SyncOverlays();
+        try { breakdownSettings.Save(breakdownFields); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, "Changes applied for this session. Could not save the settings.", Title);
+        }
+    }
+
     private void SyncOverlays()
     {
         var view = model.View;
+        UpdateUnitsLabel();
         SyncOverlay(OverlayModule.BrakingPoint, "braking-overlay-position.json")?.Present(view.Feedback);
         SyncOverlay(OverlayModule.BrakePressure, "brake-pressure-overlay-position.json")?.PresentPressure(view.Pressure);
         SyncOverlay(OverlayModule.BrakeTrace, "brake-trace-overlay-position.json")?.PresentTrace(view.Trace);
+        SyncOverlay(OverlayModule.CornerSpeed, "corner-speed-overlay-position.json")?.PresentCorner(view.Speed, view.Units);
+        SyncOverlay(OverlayModule.ThrottleTrace, "throttle-trace-overlay-position.json")?.PresentCorner(view.Throttle, view.Units);
+        SyncOverlay(OverlayModule.SteeringTrace, "steering-trace-overlay-position.json")?.PresentCorner(view.Steering, view.Units);
+        SyncOverlay(OverlayModule.Breakdown, "corner-breakdown-overlay-position.json")?.PresentBreakdown(view.Breakdown, breakdownFields, view.Units);
     }
 
     private BrakingOverlay? SyncOverlay(OverlayModule module, string settingsFile)
@@ -219,6 +410,7 @@ public partial class MainWindow : Window
 
     private void OnDiagnostics(object sender, RoutedEventArgs e)
     {
+        SettingsPopup.IsOpen = false;
         if (diagnostics is not null)
         {
             diagnostics.Activate();
@@ -241,6 +433,7 @@ public partial class MainWindow : Window
         closing = true;
         timer.Stop();
         model.Shutdown();
+        CollectSummary();
         cancellation.Cancel();
         // Yield even if the listener is already done so Close runs after the first Closing callback.
         await Dispatcher.Yield();

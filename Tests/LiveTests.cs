@@ -56,11 +56,12 @@ internal static class LiveTests
         Require(packet.Session.Layout == Track && packet.Session.OfficialLengthMetres == 5807);
         Require(packet.Session.TrackLengthMetres == 5810 && packet.Session.Car == "Aston Martin Vantage GT3 EVO");
         Require(packet.Session.SessionId == 123 && packet.Session.SubSessionId == 456);
-        Require(packet.Snapshot.EnterExitReset is null);
+        Require(packet.Snapshot.EnterExitReset is null && packet.Snapshot.DisplayUnits is null);
         var frame = packet.Frame;
         Require(frame.Tick == 100 && frame.TickRate == 60 && frame.SessionTime == 92.123);
         Require(frame.Lap == 5 && frame.SessionNumber == 2 && frame.SpeedMetresPerSecond == 62.5);
         Require(frame.Pedals.Brake == .25 && frame.Pedals.LapFraction == .5);
+        Require(frame.Pedals.Throttle is null);
         Require(packet.Snapshot.LapDistanceMetres == 2905 && packet.Snapshot.RawLapFraction == .5 &&
             packet.Snapshot.RingSlot == 0 && packet.Snapshot.SessionRevision == 1 && packet.Snapshot.UnstableReads == 0);
         Require(frame.IsOnTrack && !frame.OnPitRoad && !frame.InGarage && !frame.IsReplay && frame.SessionState == 4);
@@ -68,6 +69,18 @@ internal static class LiveTests
         fixture.View.Write(24, 14);
         fixture.WriteRow(1, 101, 92.14);
         Require(reader.Read()!.Snapshot.EnterExitReset == 7);
+        fixture.View.Write(24, 15);
+        fixture.WriteRow(2, 102, 92.16);
+        Require(reader.Read()!.Frame.Pedals.Throttle == .75);
+        fixture.View.Write(24, 16);
+        fixture.WriteRow(0, 103, 92.18);
+        Require(reader.Read()!.Frame.Pedals.SteeringRadians == -.5);
+        fixture.View.Write(24, 17);
+        fixture.WriteRow(1, 104, 92.20);
+        Require(reader.Read()!.Snapshot.DisplayUnits == 0);
+        fixture.WriteRow(2, 105, 92.22);
+        fixture.View.Write(6000 + 2 * 64 + 56, 1);
+        Require(reader.Read()!.Snapshot.DisplayUnits == 1);
         fixture.View.Write(4, 0);
         Require(reader.Read() is null);
     }
@@ -651,7 +664,7 @@ internal static class LiveTests
                 ("Lap", 2, 20), ("SessionNum", 2, 24), ("SessionState", 2, 28),
                 ("IsOnTrack", 1, 32), ("IsOnTrackCar", 1, 33), ("OnPitRoad", 1, 34),
                 ("IsInGarage", 1, 35), ("IsReplayPlaying", 1, 36), ("LapDist", 4, 40),
-                ("EnterExitReset", 2, 44)
+                ("EnterExitReset", 2, 44), ("Throttle", 4, 48), ("SteeringWheelAngle", 4, 52), ("DisplayUnits", 2, 56)
             ];
             for (int i = 0; i < fields.Length; i++)
             {
@@ -696,6 +709,8 @@ internal static class LiveTests
             View.Write(offset + 4, .5f);
             View.Write(offset + 8, time);
             View.Write(offset + 16, 62.5f);
+            View.Write(offset + 48, .75f);
+            View.Write(offset + 52, -.5f);
             View.Write(offset + 20, 5);
             View.Write(offset + 24, 2);
             View.Write(offset + 28, 4);

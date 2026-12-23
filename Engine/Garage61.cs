@@ -47,14 +47,29 @@ public static partial class Garage61
         var header = ReadFields() ?? [];
         int position = RequiredColumn(header, "LapDistPct", path);
         int brake = RequiredColumn(header, "Brake", path);
+        int Optional(string name) => Array.FindIndex(header, h => h.Equals(name, StringComparison.OrdinalIgnoreCase));
+        int speed = Optional("Speed"), throttle = Optional("Throttle"), yaw = Optional("YawRate");
+        int steering = Optional("SteeringWheelAngle");
+        int lat = Optional("Lat"), lon = Optional("Lon");
         while (!csv.EndOfData)
         {
             long line = csv.LineNumber;
             var row = ReadFields()!;
             if (row.Length != header.Length)
                 throw new InvalidDataException($"{path}, line {line}: expected {header.Length} fields, found {row.Length}.");
+            double? Read(int index) => index >= 0 &&
+                double.TryParse(row[index], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
+                double.IsFinite(value) ? value : null;
             yield return new Sample(ReadFraction(row[position], "LapDistPct", path, line),
-                ReadFraction(row[brake], "Brake", path, line));
+                ReadFraction(row[brake], "Brake", path, line))
+            {
+                SpeedMps = Read(speed) is double v && v >= 0 ? v : null,
+                Throttle = Read(throttle) is double gas && gas is >= -1e-6 and <= 1.000001 ? Math.Clamp(gas, 0, 1) : null,
+                YawRate = Read(yaw),
+                Latitude = Read(lat) is double y && y is >= -90 and <= 90 ? y : null,
+                Longitude = Read(lon) is double x && x is >= -180 and <= 180 ? x : null,
+                SteeringRadians = Read(steering)
+            };
         }
 
         string[]? ReadFields()

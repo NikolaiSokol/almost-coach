@@ -1,0 +1,176 @@
+using AlmostCoach.Iracing;
+
+namespace AlmostCoach.Desktop.Model;
+
+public readonly record struct LinePoint(double X, double Y, double Brake, double? Gas);
+public sealed record LinePass(int Lap, double? LapTime, LinePoint[] Points, double?[] Events);
+
+public sealed class DrivingLine
+{
+    public SectionLoss Section { get; }
+    public LinePass Reference { get; }
+    public LinePass[] Passes { get; }
+    public LinePass? Typical { get; }
+    public LinePoint[] Band { get; } = [];
+    public int BestIndex { get; }
+    private const int Intervals = 240;
+
+    private static double Quantile(double[] sorted, double q)
+    {
+        double index = (sorted.Length - 1) * q;
+        int i = (int)index;
+        return sorted[i] + (sorted[(int)Math.Ceiling(index)] - sorted[i]) * (index - i);
+    }
+
+    private DrivingLine(SectionLoss section, LinePass reference, LinePass[] passes)
+    {
+        Section = section;
+        Reference = reference;
+        Passes = passes;
+        BestIndex = Array.IndexOf(passes, passes.Where(p => p.LapTime != null).MinBy(p => p.LapTime));
+        if (passes.Length < 3) return;
+
+        var median = new LinePoint[Intervals + 1];
+        Band = new LinePoint[2 * median.Length];
+        for (int i = 0; i < median.Length; i++)
+        {
+            var centre = reference.Points[i];
+            var from = reference.Points[Math.Max(0, i - 2)];
+            var to = reference.Points[Math.Min(Intervals, i + 2)];
+            double length = double.Hypot(to.X - from.X, to.Y - from.Y);
+            if (length < .001) { Band = []; return; }
+            double nx = (from.Y - to.Y) / length, ny = (to.X - from.X) / length;
+            var points = passes.Select(p => p.Points[i]).ToArray();
+            var offsets = points.Select(p => (p.X - centre.X) * nx + (p.Y - centre.Y) * ny).Order().ToArray();
+            LinePoint At(double q)
+            {
+                double d = Quantile(offsets, q);
+                return centre with { X = centre.X + nx * d, Y = centre.Y + ny * d };
+            }
+            median[i] = At(.5) with
+            {
+                Brake = Quantile(points.Select(p => p.Brake).Order().ToArray(), .5),
+                Gas = Quantile(points.Select(p => p.Gas!.Value).Order().ToArray(), .5)
+            };
+            Band[i] = At(.1);
+            Band[Band.Length - 1 - i] = At(.9);
+        }
+
+        var events = new double?[4];
+        for (int i = 0; i < events.Length; i++)
+        {
+            var positions = passes.Select(p => p.Events[i]).OfType<double>().Order().ToArray();
+            if (positions.Length >= 3 && positions.Length > passes.Length / 2)
+                events[i] = Quantile(positions, .5);
+        }
+        Typical = new(0, null, median, events);
+    }
+
+    // During sampling X/Y are longitude/latitude. Project both traces from one common origin.
+    internal static DrivingLine? Create(SessionSummary summary, Lap reference, SectionLoss section, LinePass[] passes)
+    {
+        var samples = reference.FromStartLine();
+        var target = SamplePass(section, samples, summary.LengthMetres, reference.SamplePeriodSeconds, 0, null);
+        if (target == null) return null;
+        var origin = target.Points[0];
+        double scale = 111195 * Math.Cos(double.DegreesToRadians(origin.Y));
+        void Project(LinePass pass)
+        {
+            for (int i = 0; i < pass.Points.Length; i++)
+            {
+                var p = pass.Points[i];
+                pass.Points[i] = p with { X = (p.X - origin.X) * scale, Y = (origin.Y - p.Y) * 111195 };
+            }
+        }
+        Project(target);
+        foreach (var pass in passes) Project(pass);
+        // Reject mismatched coordinates rather than shifting or scaling one lap to fit the other.
+        passes = passes.Where(pass => pass.Points.Select((p, i) =>
+            double.Hypot(p.X - target.Points[i].X, p.Y - target.Points[i].Y)).All(d => d <= 50)).ToArray();
+        return passes.Length == 0 ? null : new(section, target, passes);
+    }
+
+    internal static LinePass? FromRecording(SectionLoss section, Queue<DiskFrame> frames, double length,
+        int rate, double? seconds)
+    {
+        var data = frames.Where(p => p.Fraction * length >= section.Start - 125).ToArray();
+        if (data.Length < 2) return null;
+        var samples = data.Select(p => new Sample(p.Fraction, Math.Clamp(p.Brake, 0, 1))
+        {
+            Latitude = p.Lat, Longitude = p.Lon, Throttle = Math.Clamp(p.Gas, 0, 1)
+        }).ToArray();
+        return SamplePass(section, samples, length, 1d / rate, data[^1].Lap, seconds);
+    }
+
+    private static LinePass? SamplePass(SectionLoss section, IReadOnlyList<Sample> input,
+        double length, double period, int lap, double? seconds)
+    {
+        var rows = input.SkipWhile(p => p.LapFraction * length < section.Start - 120)
+            .TakeWhile(p => p.LapFraction * length <= section.End + 6).ToArray();
+        double D(int index) => rows[index].LapFraction * length;
+        if (rows.Length < 2 || D(0) > section.Start || D(rows.Length - 1) < section.End ||
+            section.End <= section.Start) return null;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var p = rows[i];
+            if (p.Latitude is not (>= -90 and <= 90) || p.Longitude is not (>= -180 and <= 180)) return null;
+            if (i == 0) continue;
+            var prev = rows[i - 1];
+            double gap = D(i) - D(i - 1);
+            double dx = (p.Longitude.Value - prev.Longitude!.Value) * 111195 * Math.Cos(double.DegreesToRadians(p.Latitude.Value));
+            double dy = (p.Latitude.Value - prev.Latitude!.Value) * 111195;
+            if (gap < 0 || gap > 5 || double.Hypot(dx, dy) > 2 * gap + 1) return null;
+        }
+
+        var points = new LinePoint[Intervals + 1];
+        int j = 0;
+        for (int i = 0; i <= Intervals; i++)
+        {
+            double d = section.Start + (section.End - section.Start) * i / Intervals;
+            while (j + 2 < rows.Length && D(j + 1) < d) j++;
+            var a = rows[j];
+            var b = rows[j + 1];
+            double t = D(j + 1) > D(j) ? Math.Clamp((d - D(j)) / (D(j + 1) - D(j)), 0, 1) : 0;
+            double Mix(double x, double y) => x + (y - x) * t;
+            points[i] = new(Mix(a.Longitude!.Value, b.Longitude!.Value), Mix(a.Latitude!.Value, b.Latitude!.Value),
+                Mix(a.Brake, b.Brake), a.Throttle is double g && b.Throttle is double h ? Mix(g, h) : null);
+        }
+
+        var events = new double?[4];
+        var brakes = BrakingDetector.ClosedInSegment(rows, period).Where(b =>
+            b.EndFraction * length >= section.Start && b.StartFraction * length < section.End).ToArray();
+        if (brakes.Length == 1)
+        {
+            var brake = brakes[0];
+            events[0] = brake.StartFraction * length;
+            int release = Array.FindIndex(rows, p => p.LapFraction >= brake.EndFraction);
+            for (int i = release; i >= 0 && i < rows.Length && D(i) <= section.End && rows[i].Brake < .05; i++)
+                if (rows[i].Brake == 0) { events[1] = D(i); break; }
+        }
+
+        // Last sustained lift, then 10% held for 10 m. Never look into the next corner for full gas.
+        double? start = null;
+        int anchor = -1;
+        for (int i = 0; i < rows.Length && D(i) <= section.End; i++)
+        {
+            if (D(i) < section.Start || rows[i].Throttle is not <= .05) start = null;
+            else if (D(i) - (start ??= D(i)) >= 5) anchor = i;
+        }
+        if (anchor >= 0)
+        {
+            int first = anchor + 1;
+            for (int i = first; i < rows.Length && D(i) <= section.End; i++)
+            {
+                if (rows[i].Throttle is not >= .10) first = i + 1;
+                else if (D(i) - D(first) >= 10)
+                {
+                    events[2] = D(first);
+                    for (int k = first; k < rows.Length && D(k) <= section.End; k++)
+                        if (rows[k].Throttle >= .9999) { events[3] = D(k); break; }
+                    break;
+                }
+            }
+        }
+        return new(lap, seconds, points, events);
+    }
+}

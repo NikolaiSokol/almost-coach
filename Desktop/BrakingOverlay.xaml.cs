@@ -17,6 +17,8 @@ internal partial class BrakingOverlay : Window
     private readonly OverlayPositionStore store;
     private readonly BrakePressureView? pressureView;
     private readonly BrakeTraceView? traceView;
+    private readonly CornerView? cornerView;
+    private readonly BreakdownView? breakdownView;
     private double traceScale = 1;
     private BrakingOverlay? initialNeighbour;
     private OverlayPosition? savedPosition;
@@ -52,11 +54,43 @@ internal partial class BrakingOverlay : Window
             Title = "ALMOST COACH · Brake trace";
             AutomationProperties.SetName(CloseOverlay, "Close brake trace overlay");
             PointContent.Visibility = Visibility.Collapsed;
-            ((Border)Content).Background = new SolidColorBrush(Color.FromArgb(238, 20, 22, 25));
+            ((Border)Content).Background = (Brush)FindResource("TraceBrush");
             traceView = new BrakeTraceView();
             OverlayContent.Children.Insert(0, traceView);
             SetTraceSize(savedPosition?.Scale ?? 1);
             PreviewMouseWheel += ResizeTrace;
+        }
+        if (module is OverlayModule.CornerSpeed or OverlayModule.ThrottleTrace or OverlayModule.SteeringTrace)
+        {
+            bool chart = module != OverlayModule.CornerSpeed;
+            bool steering = module == OverlayModule.SteeringTrace;
+            string name = steering ? "Steering trace" : chart ? "Throttle trace" : "Corner speed";
+            Title = $"ALMOST COACH · {name}";
+            AutomationProperties.SetName(CloseOverlay, $"Close {name} overlay");
+            PointContent.Visibility = Visibility.Collapsed;
+            cornerView = new CornerView(chart, steering);
+            OverlayContent.Children.Insert(0, cornerView);
+            if (chart)
+            {
+                ((Border)Content).Background = (Brush)FindResource("TraceBrush");
+                SetTraceSize(savedPosition?.Scale ?? 1);
+                PreviewMouseWheel += ResizeTrace;
+            }
+            else
+            {
+                Width = 258;
+                Height = 114;
+            }
+        }
+        if (module == OverlayModule.Breakdown)
+        {
+            Title = "ALMOST COACH · Corner Breakdown";
+            AutomationProperties.SetName(CloseOverlay, "Close Corner Breakdown");
+            PointContent.Visibility = Visibility.Collapsed;
+            Width = 312;
+            breakdownView = new BreakdownView();
+            OverlayContent.Children.Insert(0, breakdownView);
+            PresentBreakdown(null, BreakdownSettings.Default);
         }
         SourceInitialized += (_, _) =>
         {
@@ -76,12 +110,25 @@ internal partial class BrakingOverlay : Window
         if (Feedback.Text == text)
             return;
         Feedback.Text = text;
-        Feedback.SetResourceReference(TextBlock.ForegroundProperty, feedback is null ? "MutedBrush" : "TextBrush");
+        Feedback.SetResourceReference(TextBlock.ForegroundProperty, feedback is null ? "OverlayMutedBrush" : "TextBrush");
     }
 
     internal void PresentPressure(BrakePressure? pressure) => pressureView?.Present(pressure);
 
     internal void PresentTrace(BrakeTrace? trace) => traceView?.Present(trace);
+
+    internal void PresentCorner(CornerResult? result, DisplayUnits units) => cornerView?.Present(result, units);
+
+    internal void PresentBreakdown(CornerReview? review, BreakdownField fields, DisplayUnits units = default)
+    {
+        if (breakdownView == null) return;
+        breakdownView.Present(review, fields, units);
+        breakdownView.Measure(new Size(Width - 4, double.PositiveInfinity));
+        double height = Math.Ceiling(breakdownView.DesiredSize.Height) + 1;
+        if (Height == height) return;
+        Height = height;
+        if (IsLoaded) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RestorePosition));
+    }
 
     private void SetTraceSize(double scale)
     {
@@ -118,6 +165,9 @@ internal partial class BrakingOverlay : Window
                 new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
                 text.FontSize, Brushes.White, null, TextFormattingMode.Ideal, 1.0);
 
+        var imperial = new DisplayUnits(true);
+        messages.Add(imperial.Feedback(sample with { Kind = MatchKind.Early, DeltaMetres = -threshold }));
+        messages.Add(imperial.Feedback(sample with { Kind = MatchKind.Late, DeltaMetres = threshold }));
         var label = Measure(Label, Label.Text);
         var typeset = messages.Select(message => Measure(Feedback, message)).ToArray();
         // Border, left/right padding (the latter includes the close target), and a pixel for ink overhang.

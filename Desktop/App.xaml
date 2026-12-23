@@ -10,6 +10,32 @@
     <SolidColorBrush x:Key="AccentBrush" Color="#A3E635"/>
     <SolidColorBrush x:Key="BorderBrush" Color="#383B40"/>
     <SolidColorBrush x:Key="NoticeBrush" Color="#F0C486"/>
+    <SolidColorBrush x:Key="GainBrush" Color="#66E69A"/>
+    <SolidColorBrush x:Key="LossBrush" Color="#FF7777"/>
+    <Color x:Key="OverlayBackground">#0E131B</Color>
+    <SolidColorBrush x:Key="OverlayBrush" Color="{StaticResource OverlayBackground}"/>
+    <SolidColorBrush x:Key="TraceBrush" Color="{StaticResource OverlayBackground}" Opacity="0.933"/>
+    <SolidColorBrush x:Key="OverlayMutedBrush" Color="#ADB8C7"/>
+    <SolidColorBrush x:Key="OverlayRuleBrush" Color="#323E4E"/>
+    <SolidColorBrush x:Key="ReferenceBrush" Color="#79B8FF"/>
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="4">
+              <ContentPresenter/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
       <Setter Property="TextWrapping" Value="Wrap"/>

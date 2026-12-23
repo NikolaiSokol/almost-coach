@@ -13,11 +13,17 @@ public sealed record LiveContinuity(string Check, LiveFrame? Previous, LiveFrame
     int? ExpectedLap, bool? PositionWrapped, double? PositionStep, string? DetectorDetail = null);
 
 public sealed record LiveAdjustment(string Check, int Tick, double Reported, double Applied);
+public sealed record MeasuredLap(double First, double Second, double Third)
+{
+    public double Seconds => First + Second + Third;
+}
 
 public sealed record LiveUpdate(LiveState State, string Detail, IReadOnlyList<LiveFeedback> Feedback,
     LiveContinuity? Continuity = null)
 {
     public LiveAdjustment? Adjustment { get; init; }
+    public CornerResult? Corner { get; init; }
+    public MeasuredLap? CompletedLap { get; init; }
     public IReadOnlyList<string> PublicationDiagnostics { get; init; } = [];
 }
 
@@ -39,6 +45,9 @@ public sealed class LiveCoaching
     private bool correctingPosition;
     private ActiveLap? current;
     private ActiveLap? tail;
+    private CornerAnalysis? corners;
+    private CornerResult? pendingCorner;
+    private double? startLine, firstSplit, secondSplit;
     private int? lapLabel;
     private bool lapLabelTrusted;
     private readonly Dictionary<string, int> publishedReferenceLaps = [];
@@ -84,6 +93,7 @@ public sealed class LiveCoaching
             ResetContinuity();
             publishedReferenceLaps.Clear();
             session = observedSession;
+            corners = null;
             resetAnchor = null;
         }
 
@@ -229,6 +239,13 @@ public sealed class LiveCoaching
         bool leftPositionEnvelope = correctingPosition && !crossed && retreat > 0 && !clampPosition;
         // A threshold crossing must have measured positions on both sides.
         bool crossingFromClampedPosition = correctingPosition && !sameBrakeBand;
+        // Track distance is a projection, especially through a corner. Allow
+        // 5 m of slack plus twice the distance at the higher endpoint speed.
+        double elapsed = frame.SessionTime - last.SessionTime;
+        double forwardLimit = 5 + 2 * Math.Max(last.SpeedMetresPerSecond, frame.SpeedMetresPerSecond) * elapsed;
+        if (step * observedSession.TrackLengthMetres > forwardLimit)
+            return Lose(LiveState.ContinuityLost, "Forward jump exceeds plausible travel for this interval.",
+                new("ForwardJump", last, frame, expectedLap, crossed, step));
         if (!lapConsistent || step > LapDetection.MaxStep || leftPositionEnvelope || crossingFromClampedPosition ||
             (step < -LapDetection.PositionNoise && !clampPosition))
             return Lose(LiveState.ContinuityLost, "Lap counter or position discontinuity.",
@@ -255,6 +272,8 @@ public sealed class LiveCoaching
             current = StartSegment(observedSession, expectedLap, frame);
         }
 
+        corners ??= new CornerAnalysis(reference, observedSession.TrackLengthMetres);
+        if (crossed) corners.Reset();
         var feedback = new List<LiveFeedback>();
         try
         {
@@ -265,6 +284,7 @@ public sealed class LiveCoaching
                 // Seed with the preceding validated sample. Coverage begins here, even
                 // if this is an out-lap or the car has just recovered from a spin.
                 current = StartSegment(observedSession, expectedLap, last);
+                corners.Add(last.Pedals.LapFraction, last.SpeedMetresPerSecond, last.Pedals.Throttle, last.Pedals.SteeringRadians, last.SessionTime);
                 AddFrame(current, last, feedback, allowOnset: true, publish);
             }
             if (tail is not null)
@@ -299,7 +319,44 @@ public sealed class LiveCoaching
             else
                 (diagnostics ??= []).Add($"Duplicate suppressed · lap {item.Lap} · {item.Result.ReferenceId} already published in this run.");
         }
-        return Status(published ?? []) with { Adjustment = adjustment, PublicationDiagnostics = diagnostics ?? [] };
+        var corner = corners.Add(measuredFrame.Pedals.LapFraction, frame.SpeedMetresPerSecond, frame.Pedals.Throttle,
+            frame.Pedals.SteeringRadians, frame.SessionTime);
+        pendingCorner ??= corner;
+        CornerResult? completed = null;
+        if (publish && pendingCorner is { } ready)
+        {
+            pendingCorner = null;
+            string id = $"Corner-{ready.Window.Number}";
+            if (!publishedReferenceLaps.TryGetValue(id, out int lap) || lap != expectedLap)
+            {
+                publishedReferenceLaps[id] = expectedLap;
+                completed = ready;
+            }
+        }
+        return Status(published ?? []) with { Adjustment = adjustment, PublicationDiagnostics = diagnostics ?? [],
+            Corner = completed, CompletedLap = MeasureLap(last, measuredFrame, crossed) };
+    }
+
+    // Only validated intervals reach here. A partial first lap cannot set splits.
+    private MeasuredLap? MeasureLap(LiveFrame last, LiveFrame frame, bool crossed)
+    {
+        double a = last.Pedals.LapFraction, b = frame.Pedals.LapFraction + (crossed ? 1 : 0);
+        double At(double x) => last.SessionTime + (frame.SessionTime - last.SessionTime) * (x - a) / (b - a);
+        if (crossed)
+        {
+            double finish = b > a ? At(1) : frame.SessionTime;
+            MeasuredLap? lap = startLine is double s && firstSplit is double t && secondSplit is double u &&
+                s < t && t < u && u < finish ? new(t - s, u - t, finish - u) : null;
+            startLine = finish;
+            firstSplit = secondSplit = null;
+            return lap;
+        }
+        if (startLine != null && b > a)
+        {
+            if (a < 1d / 3 && b >= 1d / 3) firstSplit ??= At(1d / 3);
+            if (a < 2d / 3 && b >= 2d / 3) secondSplit ??= At(2d / 3);
+        }
+        return null;
     }
 
     private bool MatchesPracticePoint(double metres, double speed, double length)
@@ -390,6 +447,9 @@ public sealed class LiveCoaching
 
     private void ResetContinuity()
     {
+        startLine = firstSplit = secondSplit = null;
+        pendingCorner = null;
+        corners?.Reset();
         practiceHistory.Clear();
         pendingReset = false;
         current?.Stream.Interrupt();

@@ -20,12 +20,12 @@ internal sealed class BrakeTraceView : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         var accent = (Brush)FindResource("AccentBrush");
-        var muted = (Brush)FindResource("MutedBrush");
-        var reference = new SolidColorBrush(Color.FromRgb(193, 199, 207));
-        var rule = new Pen((Brush)FindResource("BorderBrush"), 1);
+        var muted = (Brush)FindResource("OverlayMutedBrush");
+        var reference = (Brush)FindResource("ReferenceBrush");
+        var rule = new Pen((Brush)FindResource("OverlayRuleBrush"), 1);
         var face = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        void Label(string text, Brush brush, double x, double y, double size = 11, double align = 0)
+        void Label(string text, Brush brush, double x, double y, double size = 12, double align = 0)
         {
             var label = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                 face, size, brush, dpi);
@@ -75,8 +75,23 @@ internal sealed class BrakeTraceView : FrameworkElement
             Curve(zone.Reference, reference, 3.5, false);
             Curve(zone.Driver, accent, 2, true);
             var peaks = BrakePressureDisplay.From(new BrakePressure(zone.Driver.Max(p => p.Brake), zone.Reference.Max(p => p.Brake)));
-            Label($"YOU {peaks.Driver}", accent, split ? left : ActualWidth - 109, 8, split ? 10 : 11, split ? 0 : 1);
-            Label($"REF {peaks.Reference}", reference, right - (split ? 12 : 18), 8, split ? 10 : 11, 1);
+            // Leave room for the hover close button, even with two zones at minimum scale.
+            double end = Math.Min(right, ActualWidth - 32);
+            // Keep both halves in the same format, using the narrower right half.
+            bool compact = split && ActualWidth / 2 - 12 - 32 < 160;
+            double size = split || ActualWidth < 330 ? 12 : 14;
+            double marker = size - 4;
+            double Legend(string text, Brush color, double x)
+            {
+                var label = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    face, size, Brushes.White, dpi);
+                double start = x - label.Width - marker - 5;
+                dc.DrawRoundedRectangle(color, null, new Rect(start, 16 - marker / 2, marker, marker), 2, 2);
+                dc.DrawText(label, new Point(x - label.Width, 16 - label.Height / 2));
+                return start - (compact ? 10 : 16);
+            }
+            double next = Legend(compact ? peaks.Reference : $"REF {peaks.Reference}", reference, end);
+            Legend(compact ? peaks.Driver : $"YOU {peaks.Driver}", accent, next);
         }
 
         void Curve(IReadOnlyList<BrakeTracePoint> points, Brush color, double width, bool fill)

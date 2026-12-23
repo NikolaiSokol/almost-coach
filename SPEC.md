@@ -174,3 +174,66 @@ The session filter sends sessionSetupTypes=2 for Fixed or 1 for Open. All setups
 The desktop uses authorization code with S256 PKCE, random state, the driving_data scope and a loopback-only callback. Authorization times out after four minutes. Access and refresh tokens are encrypted with Windows DPAPI for the current user and atomically stored under the local settings directory. Refresh happens on demand. Disconnect removes the local credentials.
 
 Use as reference starts validation and applies the lap on success without a second click. Cancellation or failed validation preserves the active reference. The dialog keeps its dark input and list backgrounds during requests. The import sends a GET to /api/v1/laps/{id} and a conditional GET to /api/v1/laps/{id}/csv. Requests use the fixed HTTPS origin and automatic redirects are disabled. The app reports rate limiting without background retries. The same 60 Hz CSV assumption and braking validation apply to both imports. The track and variant come from the API metadata. Unknown variants require manual confirmation. Only an explicit selection replaces the active reference. For a test launch, --garage-lap followed by a lap ID opens the dialog with that ID populated.
+
+## Corner Analysis · 1.1 beta
+
+The reference supplies Speed in m/s, Throttle as a fraction and YawRate in rad/s. They are optional for braking. Live motion uses SDK Speed and LapDistPct, plus the optional normalized Throttle channel. Both laps use the same SDK track length. The driver never needs to brake to trigger a measurement.
+
+The reference yaw rate is smoothed over ±150 ms. A candidate follows one sign above 0.085 rad/s in magnitude. It must peak at 0.14 rad/s or higher, turn through at least 0.32 rad and span at least 18 m. Extend by 20 m before and 30 m after, clipping at the halfway point between adjacent candidates and at measured reference limits. These experimental bounds define comparison windows, not official corner numbers, geometric apexes or track limits. A continuous multi-apex arc may appear as one window. Turns spanning the lap seam are omitted. Large corrections or slides in a reference can change the detected sections.
+
+Publish after a continuous crossing of the exit. Min is each driver's lowest sampled speed inside the common window including interpolated boundaries. Exit is speed interpolated at the common endpoint. The throttle widget uses linear interpolation on a shared distance grid of approximately one metre, capped at 600 intervals. A gap over 5 m invalidates that window. Missing throttle withholds the trace and preserves speed analysis. Incomplete windows are dropped on interruption. Lap, pit, compatibility, duplicate and confirmed practice-reset rules are shared with live braking. The reference is cached locally with the new channels. Pre-1.1 caches remain usable for braking.
+
+### Steering and post-drive report · 1.1 beta 2
+
+Steering trace uses the same distance grid as Throttle trace. The signed SteeringWheelAngle channel is in radians in the reference and SDK. The chart displays steering wheel degrees with a symmetric scale in 45-degree increments. An unavailable or invalid angle removes the steering comparison for that section only. Different steering ratios and setups can change the relationship between wheel angle and road wheel direction.
+
+With any widget running, keep the latest 1,000 completed corner summaries in memory. A reference change or the first result from a different session identity clears previous rows. Stops and disconnects retain the report until the app closes. Only explicit Save corner report writes CSV. Positions are metres from the window entry except start_m and end_m which are track coordinates. For each driver, take the last run of at least 5 m at or below 5% throttle as the anchor. Find the first sample from there at or above each threshold (10% and 95%) held for at least 10 m. Compare both steering angles and driver throttle at the reference 95% position. Unobserved thresholds remain blank. These measures do not infer grip loss or prescribe inputs.
+## Corner Breakdown
+
+Publish one independent summary on completion of each existing corner window. Use the same coverage, reset and clearing rules as the corner charts. Split the window at one and two thirds of its distance. Interpolate the validated driver session clock and the reference sample clock (index times sample period) separately at the four boundaries. For each third, subtract the reference elapsed time from the driver elapsed time. Total is the sum before rounding. This excludes time outside the window. Display precision is 0.001 s and actual accuracy depends on sample timing and position. Missing, nonfinite or non-increasing driver clocks within the measured samples suppress timing. Other valid metrics remain available.
+
+Persist a nonempty selection in corner-breakdown.txt independently of overlay position. Ignore legacy throttle selections. Missing, empty or invalid settings restore Total, Entry, Mid and Exit. Optional fields use the report's minimum and exit speed differences. Missing values display a dash. The report includes delta_s, entry_delta_s, mid_delta_s and exit_delta_s regardless of visible fields, with blanks for unavailable times.
+
+## Racing line review
+
+Open .ibt runs a separate desktop analysis state on a worker using recorded session state, tick, time, lap, track and pit indicators, speed and pedals. Use the loaded reference and the existing compatibility checks. Return the last measured session from the chosen file without replacing live or saved results. Pin line lookup to that file. No simulator connection or background summary preference is required. Preserve zoom and pan across pass changes, refit on section changes and recompute the scale bar at each zoom level.
+
+Review uses existing measured windows. Save bounded pass anchors (section, lap, original SDK time and a fingerprint of lap fraction, speed and brake), session IDs, finish times and a reference sample fingerprint with the summary. Never persist driver GPS traces. Check the original reference, layout, length, car, session and unique frame anchors before displaying a recording. Reject discontinuous coverage, duplicate matches or GPS separation over 50 m. Allow manual file selection when automatic lookup fails. The live engine is independent of the recording.
+
+Resample each pass at 241 equal track-distance positions in one local projection. For three or more passes compute the median signed offset normal to the reference and the 10th–90th percentile band. Typical pedal plots use pointwise medians. Typical event positions require at least three observations and a strict majority. Best uses the fastest completed lap with a valid pass in this window.
+
+For review only, look back up to 120 m for a single closed brake event overlapping the window, using the existing detector. Full release requires zero brake before reapplication. After the last lift at or below 5% over 5 m, mark throttle at 10% held over 10 m and the first subsequent full input (at least 99.99%). Stop at the window end. Suppress unavailable comparisons. These descriptive distances do not affect live feedback.
+
+## Session Summary
+
+Use accepted live intervals only. Interpolate the session clock at start/finish and at fractions 1/3 and 2/3 of reference lap distance. Discard incomplete splits on continuity reset, including pits and Active Reset. A complete lap requires consecutive validated crossings and both splits in chronological order. Compute the fastest elapsed lap and, after at least two laps, sum the best observed time for each third. These splits are independent of official sectors and simulator incident flags.
+
+With Session Summary enabled or any overlay active, share one analysis engine and the same reference, compatibility and continuity checks. Overlay visibility remains independent. Closing the last widget clears visible feedback but preserves the current measurement if background analysis is enabled. Disabling background analysis leaves open widgets running. With both off, interrupt all pending measurements. Replacing a reference always resets the engine and closes the overlays. Background mode waits for compatibility with the new reference.
+
+Keep at most 1,000 measured laps and 1,000 corner reviews per simulator identity and reference in memory. A new reference clears the accumulators. Results from a different SDK session replace the previous series. For sessions with both IDs zero, an SDK disconnect invalidates the series identity after taking a snapshot. Stalls, read errors and pit stops preserve the series. On off-track transitions outside replay, session changes, disconnect, stop, manual Review or shutdown, checkpoint new results only. Ordinary continuity loss does not trigger a checkpoint. Review is manual.
+
+The Session Summary switch persists in summary-enabled.txt independently of the latest aggregate in session-summary.json. Enable background analysis and local retention by default when no preference exists. Respect an explicit opt-out across restarts. Commit the disabled preference before deleting the report and ignore any locked residual report while disabled. Warn about missing Speed or YawRate even with only background analysis enabled.
+
+In addition to the 0.5% lap step limit, reject forward travel exceeding 5 m plus twice the higher endpoint speed multiplied by measured interval seconds. This experimental allowance accounts for projection onto track distance. A ForwardJump interrupts the pending lap, corner and brake comparisons before any split can be credited.
+
+For map and corner analysis, rotate a circular reference to the first sample after the lap wrap unless the preceding samples already cover a complete traversal within the existing 0.5% tolerance. Preserve within-lap order and the original samples for braking analysis.
+
+Group timed passes by reference section, including independent practice attempts. Select the three largest median time losses of at least 0.0005 s with three or more passes and a strict majority slower. Display them in ascending distance order and highlight the largest in amber. Show the largest positive median phase loss and median speed differences. Median phase differences need not sum to the median total. Consistency uses median absolute deviation and the largest absolute change in median time between the last three passes and the preceding three. No causal claims or coaching changes.
+
+## Session locations and reference route
+
+Use the reference speed minimum including interpolated window boundaries. Break ties by earliest occurrence. Format its position using the same SDK length as corner analysis, 1609.344 metres per mile, or percentage of lap length. Persist the chosen unit in summary-unit.txt. Keep section identity internally for comparisons. Older summaries without markers fall back to # and the original index.
+
+Read optional Lat and Lon in degrees from both reference import paths. Use only the first traversal. Skip the map on missing or invalid coordinates, large jumps, incomplete coverage or degenerate bounds. Project to local metres, rotate tall layouts for display and resample at up to 1201 points by distance. Map orientation need not match north. A retained summary includes local reference geometry, window bounds and marker distances, independent of subsequent reference changes. No live driver GPS or extra network calls are needed.
+
+## Desktop display units and delta colours
+
+Persist Auto (default), Metric or Imperial in units.txt. Auto uses the optional SDK DisplayUnits scalar (0 imperial, 1 metric). Missing or unknown values use metric. Keep the last effective units while disconnected until a new packet or manual selection. Convert from raw measurements before rounding (1 mile = 1.609344 km, 1 foot = 0.3048 m). Apply to braking feedback, trace distances, corner speeds, Breakdown and summary speed deltas. Respect explicit summary map location choices. Diagnostics, stored measurements and matching remain metric.
+
+Breakdown colours follow the displayed sign. Negative time and positive speed are green, positive time and negative speed are red, rounded zero is white and unavailable values are muted.
+
+## Session Summary map modes
+
+Keep Focus selection unchanged. Default to Pace if there are measured sections but no recurring losses. Use saved per-section aggregates only. Round displayed values to milliseconds. Pace colours negative deltas green, zero white, positive deltas gold to red up to 0.400 s. Consistency colours the median absolute deviation green through 0.050 s, gold at 0.100 s and red from 0.150 s. These anchors are visual choices, independent of coaching thresholds. Bars show absolute magnitude relative to the largest value in that view.
+
+Count completed timed attempts for each section independently. Treat Pace as preliminary for 1–2 attempts. Hide Consistency for 0–2 attempts and mark it preliminary at 3–5. Fade preliminary segments and bars and label the rows. No measurement is grey. Map availability does not gate the tables.

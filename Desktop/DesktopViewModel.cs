@@ -25,22 +25,34 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
     {
         view = state.Snapshot();
         ModuleOption Option(OverlayModule module, string name, string description) =>
-            new(name, description, view.EnabledModules.HasFlag(module), enabled =>
+            new(module, name, description, view.EnabledModules.HasFlag(module), enabled =>
             {
                 lock (sync)
                     state.SetModuleEnabled(module, enabled);
                 Refresh();
             });
-        Modules =
+        Breakdown = Option(OverlayModule.Breakdown, "Corner Breakdown", "Time gained or lost per corner.");
+        BrakingModules =
         [
             Option(OverlayModule.BrakingPoint, "Braking point", "Compare braking onset positions."),
             Option(OverlayModule.BrakePressure, "Brake pressure", "Compare peak brake input."),
             Option(OverlayModule.BrakeTrace, "Brake trace", "Compare pedal input over time from brake onset.")
         ];
+        CornerModules =
+        [
+            Option(OverlayModule.CornerSpeed, "Corner speed", "Compare minimum and exit speeds."),
+            Option(OverlayModule.ThrottleTrace, "Throttle trace", "Compare throttle at the same track positions."),
+            Option(OverlayModule.SteeringTrace, "Steering trace", "Compare steering wheel angles by distance.")
+        ];
     }
 
+    internal ReferenceLap? LoadedReference { get; private set; }
+    internal Layout? ReferenceLayout { get; private set; }
+    public MapPoint[] Route { get; private set; } = [];
     public DesktopSnapshot View => view;
-    public IReadOnlyList<ModuleOption> Modules { get; }
+    public ModuleOption Breakdown { get; }
+    public IReadOnlyList<ModuleOption> BrakingModules { get; }
+    public IReadOnlyList<ModuleOption> CornerModules { get; }
     public string FullVersion { get; } = "v" + Assembly.GetExecutingAssembly()
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion
         .Split('+')[0];
@@ -95,7 +107,17 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
         bool accepted;
         lock (sync)
             accepted = state.SetReference(reference, layout);
+        if (accepted)
+        {
+            var lap = reference.Imported.Telemetry;
+            LoadedReference = reference;
+            ReferenceLayout = layout;
+            // Only for the thumbnail's gap checks. Coaching uses the SDK track length.
+            double length = lap.Samples.Sum(p => p.SpeedMps ?? 0) * lap.SamplePeriodSeconds;
+            Route = TrackMap.Build(lap, length);
+        }
         Refresh();
+        if (accepted) PropertyChanged?.Invoke(this, new(nameof(Route)));
         return accepted;
     }
 
@@ -103,6 +125,12 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
     {
         lock (sync)
             state.SetImportError(error);
+        Refresh();
+    }
+
+    internal void SetUnits(UnitPreference preference)
+    {
+        lock (sync) state.Preference = preference;
         Refresh();
     }
 
@@ -144,6 +172,24 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new(nameof(View)));
     }
 
+    internal void SetBackgroundSummary(bool enabled)
+    {
+        lock (sync) state.SetBackgroundSummary(enabled);
+        Refresh();
+    }
+
+    internal SessionSummary? TakeSummary(bool includeCurrent = false)
+    {
+        Func<SessionSummary>? pending;
+        lock (sync) pending = state.TakeSummary(includeCurrent);
+        return pending?.Invoke();
+    }
+
+    internal CornerReview[] ReadCorners()
+    {
+        lock (sync) return state.CornerReviews();
+    }
+
     internal string[]? ReadDiagnostics(ref int revision)
     {
         lock (sync)
@@ -156,9 +202,11 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
     }
 }
 
-internal sealed class ModuleOption(string name, string description, bool initiallyEnabled, Action<bool> setEnabled)
+internal sealed class ModuleOption(OverlayModule module, string name, string description, bool initiallyEnabled, Action<bool> setEnabled) : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
     private bool enabled = initiallyEnabled;
+    public OverlayModule Module => module;
     public string Name => name;
     public string Description => description;
     public bool Enabled
@@ -170,6 +218,7 @@ internal sealed class ModuleOption(string name, string description, bool initial
                 return;
             enabled = value;
             setEnabled(value);
+            PropertyChanged?.Invoke(this, new(nameof(Enabled)));
         }
     }
 }

@@ -1,13 +1,24 @@
-## Windows x64 · Public beta
+## Beta 2 · Corner analysis and session review
 
-Download **ALMOST-COACH.exe** and run it directly. The .NET runtime is included. This build is unsigned. Verify the SHA-256 checksum against the attached file before running.
+Download **[ALMOST-COACH.exe](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.2/ALMOST-COACH.exe)** for Windows x64. Run it directly. The .NET runtime is included. This beta is unsigned. Compare the SHA-256 checksum with the attached file before running.
 
-1. Import a Garage 61 CSV or connect your account for non-commercial use.
-2. Choose **Braking point**, **Brake pressure**, **Brake trace** or any combination.
-3. Select **Start overlay** and position the widgets. Run iRacing in windowed or borderless mode on the matching layout.
+### What's new
 
-Garage 61 search and links cover your own laps and teammates’ laps. For another driver, use an authorized CSV export. The app is independent of Garage 61 and iRacing.
+- **Corner Breakdown** splits your time difference into entry, middle and exit. Choose the metrics you want to see.
+- **Speed, throttle and steering** widgets compare your inputs with a reference by track position.
+- **Session Summary** shows your pace and consistency on a track map. It runs even with the widgets closed. It saves the latest summary locally by default. Turning it off removes the saved summary.
+- **Racing lines** compare a single lap or your typical line with the reference. Zoom in up to 24× and expand the pedal graphs.
+- **Offline review** opens an existing iRacing .ibt file without changing your saved summary. Load a matching reference and select **Review .ibt** or **Open .ibt**.
+- The main window now previews widgets and offers metric and imperial units.
 
-The beta may withhold comparisons when telemetry is incomplete or a match is ambiguous. Please report issues without posting private telemetry or credentials.
+[See screenshots and setup instructions](https://github.com/NikolaiSokol/almost-coach/tree/v1.1.0-beta.2#readme)
 
-Copyright © 2026 Nikolai Sokol. ALMOST COACH is licensed under GNU GPL version 3 only. Corresponding source is in the source archive for this tag. The bundled .NET runtime has its own license.
+### Before driving
+
+Enable disk telemetry in iRacing if you want to review racing lines. They require a GPS reference and a matching recording. Older summaries without recording links can be recreated from the original .ibt file. Incomplete or ambiguous measurements may be unavailable.
+
+Garage 61 integration is for non-commercial use. Search covers your own and teammates’ laps. For other drivers, use an authorized CSV export. ALMOST COACH is independent of Garage 61 and iRacing.
+
+Please leave private telemetry and credentials out of issue reports.
+
+© 2026 Nikolai Sokol · GPL-3.0-only. Source is included in the tag archives. The bundled .NET runtime has its own license.

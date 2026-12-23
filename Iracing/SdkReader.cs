@@ -9,6 +9,7 @@ public sealed record SdkSnapshot(int RingSlot, int SessionRevision, int Unstable
     double RawLapFraction, double? LapDistanceMetres)
 {
     public int? EnterExitReset { get; init; }
+    public int? DisplayUnits { get; init; }
     public int? SessionTick { get; init; }
     public int? LapCompleted { get; init; }
     public float? TowTime { get; init; }
@@ -152,13 +153,20 @@ internal sealed class SdkReader(MemoryMappedViewAccessor view)
         var snapshot = new SdkSnapshot((chosen - SlotStart) / SlotBytes, revision, unstableReads, rawFraction, lapDistance)
         {
             EnterExitReset = fields.ContainsKey("EnterExitReset") ? Int("EnterExitReset") : null,
+            DisplayUnits = fields.ContainsKey("DisplayUnits") ? Int("DisplayUnits") : null,
             SessionTick = fields.ContainsKey("SessionTick") ? Int("SessionTick") : null,
             LapCompleted = fields.ContainsKey("LapCompleted") ? Int("LapCompleted") : null,
             TowTime = fields.ContainsKey("PlayerCarTowTime") ? Float("PlayerCarTowTime") : null
         };
         unstableReads = 0;
         return new SdkPacket(session, new LiveFrame(chosenTick, rate, time, Int("SessionNum"), Int("Lap"),
-            new Sample(fraction, brake), Float("Speed"), Flag("IsOnTrack") && Flag("IsOnTrackCar"),
+            new Sample(fraction, brake)
+            {
+                SteeringRadians = fields.ContainsKey("SteeringWheelAngle") && float.IsFinite(Float("SteeringWheelAngle"))
+                    ? Float("SteeringWheelAngle") : null,
+                Throttle = fields.ContainsKey("Throttle") && Float("Throttle") is >= -1e-6f and <= 1.000001f
+                    ? Math.Clamp(Float("Throttle"), 0, 1) : null
+            }, Float("Speed"), Flag("IsOnTrack") && Flag("IsOnTrackCar"),
             Flag("OnPitRoad"), Flag("IsInGarage"), Int("SessionState"), Flag("IsReplayPlaying")), snapshot);
     }
 
@@ -188,10 +196,10 @@ internal sealed class SdkReader(MemoryMappedViewAccessor view)
             view.ReadArray(entry + VariableNameOffset, nameBuffer, 0, nameBuffer.Length);
             int end = Array.IndexOf(nameBuffer, (byte)0);
             string name = Encoding.ASCII.GetString(nameBuffer, 0, end < 0 ? nameBuffer.Length : end);
-            if (name is "LapDist" or "EnterExitReset" or "SessionTick" or "LapCompleted" or "PlayerCarTowTime")
+            if (name is "SteeringWheelAngle" or "Throttle" or "LapDist" or "EnterExitReset" or "DisplayUnits" or "SessionTick" or "LapCompleted" or "PlayerCarTowTime")
             {
                 int diagnosticOffset = view.ReadInt32(entry + 4);
-                int expectedType = name is "LapDist" or "PlayerCarTowTime" ? 4 : 2;
+                int expectedType = name is "SteeringWheelAngle" or "Throttle" or "LapDist" or "PlayerCarTowTime" ? 4 : 2;
                 if (view.ReadInt32(entry) == expectedType && view.ReadInt32(entry + 8) == 1 &&
                     diagnosticOffset >= 0 && diagnosticOffset <= rowBytes - 4)
                     result.TryAdd(name, diagnosticOffset);

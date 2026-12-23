@@ -1,0 +1,39 @@
+<Window x:Class="AlmostCoach.Desktop.BreakdownWindow"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  x:ClassModifier="internal" Title="ALMOST COACH · Corner Breakdown" Width="436"
+  SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+  Background="{StaticResource BackgroundBrush}" FontFamily="Segoe UI" FontSize="13">
+  <DockPanel Margin="18">
+    <DockPanel DockPanel.Dock="Bottom" LastChildFill="False" Margin="0,12,0,0">
+      <Button Content="Defaults" Click="RestoreDefaults"/>
+      <Button x:Name="ApplyButton" Content="Apply" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}"
+              Padding="22,6" IsDefault="True" Click="Apply"/>
+      <Button Content="Cancel" DockPanel.Dock="Right" IsCancel="True" Margin="0,0,8,0"/>
+    </DockPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel>
+        <TextBlock Text="Corner Breakdown" FontWeight="SemiBold" FontSize="21"/>
+        <TextBlock Text="Choose what you want to see after each corner." Style="{StaticResource MutedText}" Margin="0,3,0,12"/>
+        <Border Style="{StaticResource Panel}" Padding="12,9">
+          <StackPanel>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Time vs reference"/>
+            <TextBlock Style="{StaticResource MutedText}" FontSize="12" Margin="0,2,0,6"
+                       Text="Entry, mid and exit are equal thirds by distance. Positive times mean you lost time."/>
+            <StackPanel x:Name="Timing"/>
+            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Margin="0,7,0,9"/>
+            <TextBlock Style="{StaticResource SectionLabel}" Text="Speed vs reference"/>
+            <TextBlock Style="{StaticResource MutedText}" FontSize="12" Margin="0,2,0,6"
+                       Text="Positive values mean you were faster."/>
+            <StackPanel x:Name="Details"/>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="EXAMPLE" FontSize="11" Style="{StaticResource MutedText}" Margin="0,0,0,6"/>
+        <Border Width="312" Background="{StaticResource OverlayBrush}" BorderBrush="{StaticResource AccentBrush}"
+                BorderThickness="4,0,0,0" CornerRadius="3" x:Name="Example"/>
+        <TextBlock x:Name="Warning" Text="Select at least one value." HorizontalAlignment="Center"
+                   Foreground="{StaticResource NoticeBrush}" Visibility="Collapsed"/>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
