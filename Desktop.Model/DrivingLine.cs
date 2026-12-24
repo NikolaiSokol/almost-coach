@@ -69,7 +69,8 @@ public sealed class DrivingLine
     // During sampling X/Y are longitude/latitude. Project both traces from one common origin.
     internal static DrivingLine? Create(SessionSummary summary, Lap reference, SectionLoss section, LinePass[] passes)
     {
-        var samples = reference.FromStartLine();
+        var samples = reference.FromStartLine().SkipWhile(p => p.LapFraction * summary.LengthMetres < section.Start - 120)
+            .TakeWhile(p => p.LapFraction * summary.LengthMetres <= section.End + 6).ToArray();
         var target = SamplePass(section, samples, summary.LengthMetres, reference.SamplePeriodSeconds, 0, null);
         if (target == null) return null;
         var origin = target.Points[0];
@@ -93,20 +94,36 @@ public sealed class DrivingLine
     internal static LinePass? FromRecording(SectionLoss section, Queue<DiskFrame> frames, double length,
         int rate, double? seconds)
     {
-        var data = frames.Where(p => p.Fraction * length >= section.Start - 125).ToArray();
+        var data = frames.SkipWhile(p => p.Fraction * length < section.Start - 120)
+            .TakeWhile(p => p.Fraction * length <= section.End + 6).ToArray();
         if (data.Length < 2) return null;
         var samples = data.Select(p => new Sample(p.Fraction, Math.Clamp(p.Brake, 0, 1))
         {
             Latitude = p.Lat, Longitude = p.Lon, Throttle = Math.Clamp(p.Gas, 0, 1)
         }).ToArray();
-        return SamplePass(section, samples, length, 1d / rate, data[^1].Lap, seconds);
+        return SamplePass(section, samples, length, 1d / rate, data[^1].Lap, seconds,
+            data.Select(p => p.Time).ToArray());
     }
 
-    private static LinePass? SamplePass(SectionLoss section, IReadOnlyList<Sample> input,
-        double length, double period, int lap, double? seconds)
+    // Passes already have consecutive ticks in one lap. Reproduce the live clock's
+    // midpoint only inside a nominal bracket with no pedal threshold crossing.
+    private static bool ResolveClock(Sample[] rows, double[] times, double period)
     {
-        var rows = input.SkipWhile(p => p.LapFraction * length < section.Start - 120)
-            .TakeWhile(p => p.LapFraction * length <= section.End + 6).ToArray();
+        for (int i = 1; i < times.Length; i++)
+        {
+            if (times[i] != times[i - 1]) continue;
+            if (i < 2 || i + 1 == times.Length ||
+                !LiveCoaching.CanBridgeClockStep(rows[i - 1], rows[i], times[i - 1] - times[i - 2], period) ||
+                !LiveCoaching.CanBridgeClockStep(rows[i], rows[i + 1], times[i + 1] - times[i], period)) return false;
+            times[i] += (times[i + 1] - times[i]) / 2;
+            if (!(times[i] > times[i - 1] && times[i] < times[i + 1])) return false;
+        }
+        return true;
+    }
+
+    private static LinePass? SamplePass(SectionLoss section, Sample[] rows,
+        double length, double period, int lap, double? seconds, double[]? timestamps = null)
+    {
         double D(int index) => rows[index].LapFraction * length;
         if (rows.Length < 2 || D(0) > section.Start || D(rows.Length - 1) < section.End ||
             section.End <= section.Start) return null;
@@ -137,15 +154,22 @@ public sealed class DrivingLine
         }
 
         var events = new double?[4];
-        var brakes = BrakingDetector.ClosedInSegment(rows, period).Where(b =>
-            b.EndFraction * length >= section.Start && b.StartFraction * length < section.End).ToArray();
-        if (brakes.Length == 1)
+        if (timestamps == null || ResolveClock(rows, timestamps, period))
         {
-            var brake = brakes[0];
-            events[0] = brake.StartFraction * length;
-            int release = Array.FindIndex(rows, p => p.LapFraction >= brake.EndFraction);
-            for (int i = release; i >= 0 && i < rows.Length && D(i) <= section.End && rows[i].Brake < .05; i++)
-                if (rows[i].Brake == 0) { events[1] = D(i); break; }
+            var detection = BrakingDetector.DetectSegment(rows, period, timestamps);
+            // The lead-in can include the previous corner. Attribute a press by
+            // its release in this section, never by a carry into the next one.
+            bool InWindow(double fraction) => fraction * length >= section.Start && fraction * length < section.End;
+            var brakes = detection.Closed.Where(b => InWindow(b.EndFraction)).ToArray();
+            bool unresolved = detection.PendingRelease is double pending && InWindow(pending);
+            if (brakes.Length == 1 && !unresolved)
+            {
+                var brake = brakes[0];
+                events[0] = brake.StartFraction * length;
+                int release = Array.FindIndex(rows, p => p.LapFraction >= brake.EndFraction);
+                for (int i = release; i >= 0 && i < rows.Length && D(i) <= section.End && rows[i].Brake < .05; i++)
+                    if (rows[i].Brake == 0) { events[1] = D(i); break; }
+            }
         }
 
         // Last sustained lift, then 10% held for 10 m. Never look into the next corner for full gas.
@@ -153,6 +177,10 @@ public sealed class DrivingLine
         int anchor = -1;
         for (int i = 0; i < rows.Length && D(i) <= section.End; i++)
         {
+            // A gap can hide the first pickup or another lift. Keep GPS and braking,
+            // but never compare a later throttle sample as though it were the first.
+            if (D(i) >= section.Start && rows[i].Throttle == null)
+                return new(lap, seconds, points, events);
             if (D(i) < section.Start || rows[i].Throttle is not <= .05) start = null;
             else if (D(i) - (start ??= D(i)) >= 5) anchor = i;
         }

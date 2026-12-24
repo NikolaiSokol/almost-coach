@@ -2,9 +2,9 @@
 
 Compare your driving with a reference lap in **iRacing**. See where you brake, how you release the pedal and when you get back on the throttle. After the stint, pick a corner on the map and compare your lines.
 
-[![Download ALMOST COACH for Windows x64](docs/download.svg)](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.2/ALMOST-COACH.exe)
+[![Download ALMOST COACH for Windows x64](docs/download.svg)](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.3/ALMOST-COACH.exe)
 
-**Windows x64** · [Beta 2 release notes and checksum](https://github.com/NikolaiSokol/almost-coach/releases/tag/v1.1.0-beta.2) · [Technical guide](docs/technical-guide.md)
+**Windows x64** · [Beta 3 release notes and checksum](https://github.com/NikolaiSokol/almost-coach/releases/tag/v1.1.0-beta.3) · [Technical guide](docs/technical-guide.md)
 
 <p>
   <img src="screenshots/dashboard.png" width="38%" alt="Choose braking and corner widgets in ALMOST COACH">

@@ -1,10 +1,27 @@
 using System.Globalization;
+using System.Text;
 using AlmostCoach;
 
 namespace AlmostCoach.Iracing;
 
 internal static class SessionMetadata
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    internal static LiveSession Parse(byte[] bytes)
+    {
+        int end = Array.IndexOf(bytes, (byte)0);
+        if (end < 0) end = bytes.Length;
+        string yaml;
+        try { yaml = StrictUtf8.GetString(bytes, 0, end); }
+        catch (DecoderFallbackException)
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            yaml = Encoding.GetEncoding(1252).GetString(bytes, 0, end);
+        }
+        return Parse(yaml);
+    }
+
     internal static LiveSession Parse(string yaml)
     {
         var lines = yaml.Replace("\r", "").Split('\n');

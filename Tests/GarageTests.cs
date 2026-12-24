@@ -17,6 +17,9 @@ internal static class GarageTests
         ("Garage 61 completes paged catalogs and stops on repeated pages", () => PagedCatalog().GetAwaiter().GetResult()),
         ("Garage 61 searches all visible attempts by layout, car and session setup", () => Search().GetAwaiter().GetResult()),
         ("Garage 61 imports a linked lap with matching track metadata", () => Import().GetAwaiter().GetResult()),
+        ("Garage 61 preserves structured metadata across restart even with separators", () => StructuredMetadata().GetAwaiter().GetResult()),
+        ("Garage 61 cannot infer an unknown variant from a parenthesized track name", () => UnknownVariant().GetAwaiter().GetResult()),
+        ("Garage 61 rejects malformed search data before displaying or caching it", () => InvalidSearch().GetAwaiter().GetResult()),
         ("Garage 61 prevents unavailable telemetry downloads and retries", () => Denied().GetAwaiter().GetResult()),
         ("Garage 61 rejects ambiguous links and unrelated hosts", InvalidLink)
     ];
@@ -164,6 +167,7 @@ internal static class GarageTests
     private sealed class BrowserMock : HttpMessageHandler
     {
         public bool Paged, Repeat;
+        public object? SearchResponse;
         public readonly List<string> Routes = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -179,7 +183,7 @@ internal static class GarageTests
                 "/api/v1/cars" when Paged => new { items = new[] { car, car with { id = 7, platform = "other" } }, total = 3 },
                 "/api/v1/cars" => new { items = new[] { car, car with { platform = "other" } }, total = 2 },
                 "/api/v1/tracks" => new { items = new[] { track }, total = 1 },
-                "/api/v1/laps" => new { items = new[] { Lap("A", "One"), Lap("B", "One"), Lap("C", "Two") }, total = 53 },
+                "/api/v1/laps" => SearchResponse ?? new { items = new[] { Lap("A", "One"), Lap("B", "One"), Lap("C", "Two") }, total = 53 },
                 _ => throw new Exception("Unexpected API route")
             };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(data) });
@@ -227,6 +231,60 @@ internal static class GarageTests
             throw new Exception("Wrong imported lap.");
     }
 
+    private static async Task InvalidSearch()
+    {
+        var mock = new BrowserMock();
+        using var http = new HttpClient(mock);
+        var client = new GarageClient(http);
+        Task<GarageClient.Page<GarageClient.LapDetails>> Query() =>
+            client.Search(8, null, GarageClient.Setup.All, 0, "test", default);
+        var car = new { name = "Car", platform = "iracing" };
+        var track = new { name = "Circuit", platform = "iracing" };
+        foreach (object? item in new object?[] { null, new { id = Id, track, lapTime = 100.0 },
+                     new { id = Id, car, lapTime = 100.0 }, new { id = Id, car, track, lapTime = 1e99 } })
+        {
+            mock.SearchResponse = new { items = new[] { item }, total = 1 };
+            await ExpectBlock(() => Query());
+        }
+        mock.SearchResponse = null;
+        if ((await Query()).Items.Length != 3 || mock.Routes.Count != 5)
+            throw new Exception("Invalid search result cached");
+    }
+
+    private static async Task StructuredMetadata()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var mock = new Mock { Car = "Model - GT4", Track = "Circuit (East)", Variant = "GP / Full" };
+            using var http = new HttpClient(mock);
+            var reference = await new GarageClient(http).Download(Id, "test", default);
+            var store = new ReferenceStore(dir.FullName);
+            store.Save(reference, null);
+            var restored = store.Load()!.Value.Reference;
+            if (reference.Imported.Claim != restored.Imported.Claim ||
+                restored.Imported.Claim is not { Car: "Model - GT4", Track: "Circuit (East)", Configuration: "GP / Full" })
+                throw new Exception("Structured API metadata lost");
+            string path = Path.Combine(dir.FullName, "last-reference.json");
+            var corrupt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            corrupt["ApiClaim"]!["Track"] = "Somewhere else";
+            File.WriteAllText(path, corrupt.ToJsonString());
+            try { store.Load(); }
+            catch (InvalidDataException) { return; }
+            throw new Exception("Corrupt reference metadata accepted");
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private static async Task UnknownVariant()
+    {
+        using var http = new HttpClient(new Mock { Track = "Circuit (East)", Variant = "" });
+        var reference = await new GarageClient(http).Download(Id, "test", default);
+        var state = new DesktopState();
+        if (state.SetReference(reference) || !state.SetReference(reference, new("Circuit (East)", "GP")))
+            throw new Exception("Missing variant should require explicit confirmation on the original track");
+    }
+
     private static async Task Denied()
     {
         foreach (var status in new[] { HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.TooManyRequests })
@@ -257,6 +315,7 @@ internal static class GarageTests
     private sealed class Mock : HttpMessageHandler
     {
         public int Calls;
+        public string Car = "Car", Track = "Circuit", Variant = "Grand Prix";
         public HttpStatusCode CsvStatus = HttpStatusCode.OK;
         public HttpStatusCode Status = HttpStatusCode.OK;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -270,8 +329,8 @@ internal static class GarageTests
                 response.Content = JsonContent.Create(new
                 {
                     id = Id, driver = new { firstName = "Test", lastName = "Driver" },
-                    car = new { name = "Car", platform = "iracing" },
-                    track = new { name = "Circuit", variant = "Grand Prix", platform = "iracing" },
+                    car = new { name = Car, platform = "iracing" },
+                    track = new { name = Track, variant = Variant, platform = "iracing" },
                     lapTime = 106.138, canViewTelemetry = false
                 });
             else

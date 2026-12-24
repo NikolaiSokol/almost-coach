@@ -71,11 +71,9 @@ public partial class MainWindow : Window
         }
         model.PropertyChanged += (_, args) =>
         {
-            if (args.PropertyName == nameof(model.View))
-            {
+            if (args.PropertyName is nameof(model.View) or nameof(model.CanImport))
                 UpdateReviewButton();
-                SyncOverlays();
-            }
+            if (args.PropertyName == nameof(model.View)) SyncOverlays();
         };
         SourceInitialized += (_, _) => DarkCaption(this);
         timer.Tick += (_, _) =>
@@ -220,11 +218,25 @@ public partial class MainWindow : Window
     private void UpdateReviewButton()
     {
         bool hasReport = summary != null || model.View.HasSummaryData;
+        // A live checkpoint can arrive while a recording is loading. Keep Cancel
+        // on the same button and never open two modal reports at once.
+        if (replay != null)
+        {
+            bool separate = OpenRecording.Visibility == Visibility.Visible;
+            ReviewButton.IsEnabled = !separate;
+            var cancel = separate ? OpenRecording : ReviewButton;
+            cancel.Content = "Cancel";
+            cancel.ToolTip = "Cancel recording analysis.";
+            return;
+        }
+        ReviewButton.IsEnabled = model.CanImport;
         OpenRecording.Visibility = hasReport ? Visibility.Visible : Visibility.Collapsed;
-        OpenRecording.IsEnabled = model.LoadedReference != null;
-        ReviewButton.Content = hasReport ? "Review" : replay != null ? "Cancel" : "Review .ibt";
+        OpenRecording.IsEnabled = model.CanImport && model.LoadedReference != null;
+        OpenRecording.Content = "Open .ibt";
+        OpenRecording.ToolTip = "Review a saved iRacing recording against the loaded reference.";
+        ReviewButton.Content = hasReport ? "Review" : "Review .ibt";
         ReviewButton.ToolTip = model.View.HasSummaryData ? "Review completed corners and laps."
-            : summary == null ? replay != null ? "Cancel recording analysis." : "Review an iRacing recording against your reference lap."
+            : summary == null ? "Review an iRacing recording against your reference lap."
             : $"{summary.Track} · {summary.Ended.LocalDateTime:g}";
     }
 
@@ -301,6 +313,7 @@ public partial class MainWindow : Window
 
     private void ReviewSession(object sender, RoutedEventArgs e)
     {
+        if (replay != null) { replay.Cancel(); return; }
         CollectSummary(includeCurrent: true);
         if (summary != null) ShowReport(summary, model.LoadedReference?.Imported.Telemetry);
         else OpenRecordingClick(sender, e);
@@ -311,6 +324,7 @@ public partial class MainWindow : Window
     private async void OpenRecordingClick(object sender, RoutedEventArgs e)
     {
         if (replay != null) { replay.Cancel(); return; }
+        if (!model.CanImport) return;
         if (model.LoadedReference is not { } reference)
         {
             MessageBox.Show(this, "Load a reference from Garage 61 or CSV first, then select an iRacing .ibt recording.",
@@ -324,8 +338,7 @@ public partial class MainWindow : Window
         var path = dialog.FileName;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
         replay = stop;
-        OpenRecording.Content = "Cancel";
-        UpdateReviewButton();
+        model.CanImport = false;
         try
         {
             var report = await Task.Run(() => RecordingReplay.Open(path, reference, layout, stop.Token), stop.Token);
@@ -337,7 +350,7 @@ public partial class MainWindow : Window
         {
             if (!stop.IsCancellationRequested) MessageBox.Show(this, ex.Message, "Open recording", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        finally { replay = null; OpenRecording.Content = "Open .ibt"; UpdateReviewButton(); }
+        finally { replay = null; model.CanImport = true; }
     }
 
     private void ShowReport(SessionSummary report, Lap? reference, string? path = null)

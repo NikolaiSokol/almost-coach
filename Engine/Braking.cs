@@ -16,10 +16,18 @@ public static class BrakingDetector
 
     // Partial telemetry has no circular prefix. Only return events already closed by the merge gap.
     public static BrakingEvent[] ClosedInSegment(IEnumerable<Sample> samples, double period)
+        => DetectSegment(samples as IReadOnlyList<Sample> ?? samples.ToArray(), period).Closed;
+
+    // A released application may already meet the duration rule but still be
+    // inside the merge delay. Expose it as evidence only, never a final event.
+    public static (BrakingEvent[] Closed, double? PendingRelease) DetectSegment(
+        IReadOnlyList<Sample> samples, double period, IReadOnlyList<double>? timestamps = null)
     {
+        if (timestamps != null && samples.Count != timestamps.Count)
+            throw new ArgumentException("Each sample needs a timestamp.", nameof(timestamps));
         var scan = new LapDetection(period, new DetectionSettings(), observedLap: true);
-        foreach (var sample in samples) scan.Add(sample);
-        return scan.Accepted(false).Select(x => x.Event).ToArray();
+        for (int i = 0; i < samples.Count; i++) scan.Add(samples[i], timestamps?[i]);
+        return (scan.Accepted(false).Select(x => x.Event).ToArray(), scan.PendingRelease);
     }
 
     internal static LapDetection Scan(Lap lap, DetectionSettings? settings)
@@ -73,6 +81,8 @@ internal sealed class LapDetection
     internal double Origin => positions[0];
     internal double Position => positions[^1];
     internal bool HasPending => start is not null;
+    internal double? PendingRelease => start is { } onset && release is { } end &&
+        Duration(onset, end) >= settings.MinSeconds ? end.Position : null;
     internal double LastInLapPosition => positions[inLapCount - 1];
     internal IEnumerable<Sample> EvidenceSamples => observedLap ? samples.Take(inLapCount) : samples;
     internal double ElapsedSeconds => times[^1];

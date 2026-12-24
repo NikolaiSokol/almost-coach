@@ -314,8 +314,10 @@ public sealed class DesktopState
             if (update.Kind is SdkUpdateKind.Disconnected or SdkUpdateKind.Stalled or SdkUpdateKind.ReadError)
             {
                 fresh = false;
-                ResetCoaching(connected ? "Coaching paused while telemetry is unavailable." :
-                    "Coaching paused while iRacing is disconnected.");
+                if (connected)
+                    InterruptCoaching("Coaching paused while telemetry is unavailable.");
+                else
+                    ResetCoaching("Coaching paused while iRacing is disconnected.");
             }
             UpdateCompatibility();
             return;
@@ -325,12 +327,15 @@ public sealed class DesktopState
         sdkUnits = packet.Snapshot.DisplayUnits;
         fresh = true;
         var key = (packet.Frame.SessionNumber, packet.Frame.TickRate);
-        if (session != packet.Session || sessionKey != key)
+        // A replay can refer to an earlier session. Don't let it replace live identity.
+        if (session == null || (!packet.Frame.IsReplay && key.SessionNumber >= 0 &&
+            (session != packet.Session || sessionKey != key)))
         {
             FinishSummary();
             session = packet.Session;
             sessionKey = key;
-            ResetCoaching(AnalysisStatus(GetCompatibility()));
+            // LiveCoaching validates the first frame before rearming published zones.
+            InterruptCoaching(AnalysisStatus(GetCompatibility()));
             AddDiagnostic($"Simulator session {key.SessionNumber} · {TrackText(session.Layout)} · {session.Car ?? "Unknown car"}");
             UpdateCompatibility();
         }
@@ -496,8 +501,13 @@ public sealed class DesktopState
 
     private void ResetCoaching(string? state)
     {
-        coach?.Disconnect();
         coach = null;
+        InterruptCoaching(state);
+    }
+
+    private void InterruptCoaching(string? state)
+    {
+        coach?.Interrupt();
         analysisState = null;
         ClearFeedback();
         coachingState = state;

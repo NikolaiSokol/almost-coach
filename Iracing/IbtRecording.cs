@@ -32,16 +32,18 @@ public sealed class IbtRecording : IDisposable
             start = Int(52);
             if (Int(0) != 2 || Rate is < 1 or > 360 || stride is < 1 or > 1048576 ||
                 count is < 1 or > 4096 || table < 112 || table + count * 144L > start ||
+                (info < table + count * 144L && table < info + (long)size) ||
                 size is < 1 or > 8388608 || info < 112 || info + (long)size > start || start + (long)stride > end)
                 throw new InvalidDataException("Invalid or unfinished iRacing recording.");
             file.Position = info;
-            Session = SessionMetadata.Parse(Encoding.UTF8.GetString(reader.ReadBytes(size)).TrimEnd('\0'));
+            Session = SessionMetadata.Parse(reader.ReadBytes(size));
             var schema = new Dictionary<string, int>
             {
                 ["SessionTick"]=2, ["SessionTime"]=5, ["SessionNum"]=2, ["Lap"]=2, ["LapDistPct"]=4, ["SessionState"]=2,
                 ["Speed"]=4, ["Brake"]=4, ["Throttle"]=4, ["Lat"]=5, ["Lon"]=5,
                 ["IsOnTrack"]=1, ["IsOnTrackCar"]=1, ["OnPitRoad"]=1
             };
+            var occupied = new List<(int Start, int End)>();
             for (int i = 0; i < count; i++)
             {
                 int pos = table + i * 144;
@@ -51,7 +53,9 @@ public sealed class IbtRecording : IDisposable
                 int offset = Int(pos + 4);
                 int width = type == 5 ? 8 : type == 1 ? 1 : 4;
                 if (Int(pos) != type || Int(pos + 8) != 1 || offset < 0 || offset > stride - width ||
+                    occupied.Any(field => offset < field.End && field.Start < offset + width) ||
                     !fields.TryAdd(name, offset)) throw new InvalidDataException("Incompatible iRacing field: " + name);
+                occupied.Add((offset, offset + width));
             }
             if (fields.Count != schema.Count) throw new InvalidDataException("Recording lacks GPS or driving channels.");
         }

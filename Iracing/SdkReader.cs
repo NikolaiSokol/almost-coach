@@ -26,7 +26,6 @@ internal sealed class SdkReader(MemoryMappedViewAccessor view)
     private const int VariableBytes = 144;
     private const int VariableNameOffset = 16;
     private const int VariableNameBytes = 32;
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private int? lastTick;
     private (int Offset, int Count, int RowBytes) schema;
@@ -120,17 +119,7 @@ internal sealed class SdkReader(MemoryMappedViewAccessor view)
             view.ReadArray(offset, bytes, 0, length);
             if (view.ReadInt32(12) != revision)
                 return UnstableRead();
-            int end = Array.IndexOf(bytes, (byte)0);
-            if (end < 0)
-                end = bytes.Length;
-            string yaml;
-            try { yaml = StrictUtf8.GetString(bytes, 0, end); }
-            catch (DecoderFallbackException)
-            {
-                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-                yaml = Encoding.GetEncoding(1252).GetString(bytes, 0, end);
-            }
-            session = SessionMetadata.Parse(yaml);
+            session = SessionMetadata.Parse(bytes);
             sessionRevision = revision;
         }
 

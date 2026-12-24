@@ -41,7 +41,7 @@ public sealed class GarageClient(HttpClient http, string? folder = null, TimePro
     {
         using var response = await Get(route, token, ct);
         var page = await response.Content.ReadFromJsonAsync<Page<T>>(ct);
-        if (page?.Items == null || page.Total < 0)
+        if (page?.Items == null || page.Total < 0 || page.Items.Any(item => item == null))
             throw new GarageError("Garage 61 returned an invalid list.");
         return page;
     }
@@ -114,6 +114,11 @@ public sealed class GarageClient(HttpClient http, string? folder = null, TimePro
 
         var page = await ReadPage<LapDetails>(route, token, ct);
         ct.ThrowIfCancellationRequested();
+        // Selection reads Car.Name and Track.Label directly, outside the request error handler.
+        if (page.Items.Any(lap => string.IsNullOrWhiteSpace(lap.Id) ||
+            string.IsNullOrWhiteSpace(lap.Car?.Name) || string.IsNullOrWhiteSpace(lap.Track?.Name) ||
+            !double.IsFinite(lap.LapTime) || lap.LapTime is < 0 or >= 3600))
+            throw new GarageError("Garage 61 returned invalid lap details. Try searching again.");
         if (sessionToken == token)
         {
             if (pages.Count >= 32) pages.Remove(pages.MinBy(p => p.Value.Saved).Key);
@@ -166,21 +171,19 @@ public sealed class GarageClient(HttpClient http, string? folder = null, TimePro
         var lap = await response.Content.ReadFromJsonAsync<LapDetails>(ct);
         if (lap?.Id != id || lap.Car?.Platform != "iracing" || lap.Track?.Platform != "iracing" ||
             string.IsNullOrWhiteSpace(lap.Track.Name) || string.IsNullOrWhiteSpace(lap.Car.Name) ||
-            lap.LapTime is <= 0 or >= 3600 || lap.Missing || lap.Incomplete || lap.Discontinuity)
+            !double.IsFinite(lap.LapTime) || Math.Round(lap.LapTime * 1000) is <= 0 or >= 3600000 ||
+            lap.Missing || lap.Incomplete || lap.Discontinuity)
             throw new GarageError("A complete iRacing lap with continuous telemetry is required.");
         // The metadata flag can be false even for the owner's downloadable lap.
         // The authenticated CSV endpoint enforces export permissions.
         string name = $"{lap.Driver?.FirstName} {lap.Driver?.LastName}".Trim();
         if (name.Length == 0)
             name = "Unknown driver";
-        string variant = string.IsNullOrWhiteSpace(lap.Track.Variant) ? "" : $" ({lap.Track.Variant.Trim()})";
+        string? configuration = string.IsNullOrWhiteSpace(lap.Track.Variant) ? null : lap.Track.Variant.Trim();
         var time = TimeSpan.FromMilliseconds(Math.Round(lap.LapTime * 1000));
-        string filename = FormattableString.Invariant(
-            $@"Garage 61 - {name} - {lap.Car.Name} - {lap.Track.Name}{variant} - {time:mm\.ss\.fff} - {id}.csv");
-        var claim = Garage61.ParseClaim(filename);
-        if (claim is null || claim.Track != lap.Track.Name ||
-            !string.Equals(claim.Configuration ?? "", lap.Track.Variant?.Trim() ?? "", StringComparison.Ordinal))
-            throw new GarageError("The track layout could not be verified. Import a CSV manually.");
+        // API fields can contain filename separators and parentheses. The display name is not a data source.
+        var claim = new FilenameClaim(name, lap.Car.Name.Trim(), lap.Track.Name.Trim(), configuration, time, id);
+        string filename = DisplayName(claim);
         using var csv = await Get("laps/" + id + "/csv", token, ct);
         using var stream = await csv.Content.ReadAsStreamAsync(ct);
         return await Task.Run(() =>
@@ -189,5 +192,12 @@ public sealed class GarageClient(HttpClient http, string? folder = null, TimePro
             BrakingDetector.Detect(telemetry);
             return new ReferenceLap(new ImportedLap(telemetry, claim), filename);
         }, ct);
+    }
+
+    internal static string DisplayName(FilenameClaim claim)
+    {
+        string variant = claim.Configuration == null ? "" : $" ({claim.Configuration})";
+        return FormattableString.Invariant(
+            $@"Garage 61 - {claim.Driver} - {claim.Car} - {claim.Track}{variant} - {claim.LapTime:mm\.ss\.fff} - {claim.ExportId}.csv");
     }
 }

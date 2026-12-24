@@ -103,6 +103,8 @@ Overlay visibility is a user choice. An imported, validated reference and an ena
 
 An open overlay can publish on the out-lap or after a spin once forward, compatible telemetry resumes and an event has enough observed matching and pedal evidence. A brake application already held when observation begins needs an observed release before the detector can establish a new onset. Earlier unobserved zones cannot establish absence. A sample rejection or pit entry clears the displayed result and discards pending applications. Revisiting a previously published reference zone after a continuity reset in the same live lap suppresses a second valid result for that zone. The same continuity checks, braking thresholds and matching windows apply to the new observation.
 
+A stalled SDK feed, temporary read failure or replay clears pending analysis while preserving the record of published zones. Compare the next valid driving frame with the last trusted live session, session number and tick rate even after the sample buffer has been cleared. A change starts a fresh comparison history. A replay of another session cannot make that change.
+
 All 71 tests passed, including simulated pit exit, mid-lap recovery, suppression of an interrupted application and same-lap reference feedback deduplication. The Windows build completed with zero warnings or errors. The offline WPF pointer test moved the widget by the expected offset and restored the exact position after reopening. Drag smoothness under iRacing render load and the new recovery behavior in a running simulator still require a live check.
 
 ### Live clock and position continuity
@@ -163,6 +165,8 @@ The Okayama capture showed consecutive SDK ticks with EnterExitReset unchanged a
 
 ### Garage 61 search and direct lap import
 
+Validate search rows before caching or presenting them. Import driver, car, track and layout from the lap metadata. Preserve these fields on restore even if separators or parentheses in a name make the generated CSV label ambiguous. A missing configuration still requires confirmation.
+
 The desktop caches the iRacing tracks and cars from /api/v1/tracks and /api/v1/cars in memory and in garage61-catalog-v1.json for seven days. Only catalog data and its timestamp go into this file. Missing, invalid or expired catalogs are fetched on demand. Typing filters these lists locally. Search and paging request /api/v1/laps by layout ID and optional car ID with group=none, limit=50 and an offset. No driver restriction is added. Search visibility and permission to download a particular lap are separate.
 
 The desktop reuses up to 32 successful search pages for five minutes in memory, keyed by the full query. Disconnect, a different search token or process exit clears the pages. Neither selecting a cached result nor seeing a driver in search grants telemetry access. Each import checks access again.
@@ -202,7 +206,9 @@ Review uses existing measured windows. Save bounded pass anchors (section, lap, 
 
 Resample each pass at 241 equal track-distance positions in one local projection. For three or more passes compute the median signed offset normal to the reference and the 10th–90th percentile band. Typical pedal plots use pointwise medians. Typical event positions require at least three observations and a strict majority. Best uses the fastest completed lap with a valid pass in this window.
 
-For review only, look back up to 120 m for a single closed brake event overlapping the window, using the existing detector. Full release requires zero brake before reapplication. After the last lift at or below 5% over 5 m, mark throttle at 10% held over 10 m and the first subsequent full input (at least 99.99%). Stop at the window end. Suppress unavailable comparisons. These descriptive distances do not affect live feedback.
+For review only, include up to 120 m of lead-in. Assign braking by the detector's release position in [start, end). Require one closed application and no competing release awaiting merge confirmation in that window. Use recorded SessionTime for duration, with the live midpoint check for an isolated repeated timestamp. Suppress brake markers when the clock cannot be resolved. Full release requires zero brake before reapplication.
+
+After the last lift at or below 5% over 5 m, mark throttle at 10% held over 10 m and the first subsequent full input (at least 99.99%). Stop at the window end. Missing throttle in the section suppresses pickup markers. Keep valid GPS traces independent of missing pedal markers. A pass covered by overlapping lap times cannot establish Best. These descriptive distances do not affect live feedback.
 
 ## Session Summary
 

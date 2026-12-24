@@ -104,15 +104,18 @@ internal static class LiveConsole
                         }
                         if (update.Kind is SdkUpdateKind.Disconnected or SdkUpdateKind.Stalled or SdkUpdateKind.ReadError)
                         {
-                            coach.Disconnect();
+                            if (update.Kind == SdkUpdateKind.Disconnected) coach.Disconnect();
+                            else coach.Interrupt();
+                            previousPacket = null;
                             lastStatus = null;
                         }
                         continue;
                     }
 
                     var result = coach.Add(packet.Session, packet.Frame);
-                    if (lastSession != packet.Session || lastSessionNumber != packet.Frame.SessionNumber ||
-                        lastTickRate != packet.Frame.TickRate)
+                    if (!packet.Frame.IsReplay && packet.Frame.SessionNumber >= 0 &&
+                        (lastSession != packet.Session || lastSessionNumber != packet.Frame.SessionNumber ||
+                         lastTickRate != packet.Frame.TickRate))
                     {
                         lastSession = packet.Session;
                         lastSessionNumber = packet.Frame.SessionNumber;

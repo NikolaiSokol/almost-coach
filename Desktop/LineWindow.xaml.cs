@@ -54,9 +54,17 @@ internal partial class LineWindow : Window
     private void NextSection(object sender, RoutedEventArgs e) => ChangeSection(index + 1);
     private void ShowTypical(object sender, RoutedEventArgs e) { wantTypical = true; Refresh(); }
     private void ShowLap(object sender, RoutedEventArgs e) { wantTypical = false; Refresh(); }
-    private void PrevLap(object sender, RoutedEventArgs e) { pass = (pass + Current.Passes.Length - 1) % Current.Passes.Length; Refresh(); }
-    private void NextLap(object sender, RoutedEventArgs e) { pass = (pass + 1) % Current.Passes.Length; Refresh(); }
-    private void BestLap(object sender, RoutedEventArgs e) { pass = Current.BestIndex; Refresh(); }
+    private void PrevLap(object sender, RoutedEventArgs e) => SelectPass((pass + Current.Passes.Length - 1) % Current.Passes.Length);
+    private void NextLap(object sender, RoutedEventArgs e) => SelectPass((pass + 1) % Current.Passes.Length);
+    private void BestLap(object sender, RoutedEventArgs e) => SelectPass(Current.BestIndex);
+
+    private void SelectPass(int selected)
+    {
+        if (selected < 0) return;
+        wantTypical = false;
+        pass = selected;
+        Refresh();
+    }
 
     private void ToggleDetails(object sender, RoutedEventArgs e)
     {
@@ -167,8 +175,18 @@ internal partial class LineWindow : Window
         Plot.Children.Clear();
         var line = Current;
         double scale = MapScale;
-        double Limit(double value, double span) => Math.CopySign(Math.Min(Math.Abs(value), span * scale / 2), value);
-        pan = zoom == 1 ? default : new Vector(Limit(pan.X, bounds.Width), Limit(pan.Y, bounds.Height));
+        if (zoom == 1) pan = default;
+        else
+        {
+            // A hairpin's bounding box can contain a whole viewport of empty space.
+            // Apply the smallest translation that keeps a sample inside the plot.
+            Vector Correction(LinePoint sample)
+            {
+                var p = Project(sample);
+                return new Vector(Math.Clamp(p.X, 32, 422) - p.X, Math.Clamp(p.Y, 28, 210) - p.Y);
+            }
+            pan += Selected.Points.Select(Correction).MinBy(v => v.LengthSquared);
+        }
         Minus.IsEnabled = zoom > 1;
         Plus.IsEnabled = zoom < 24;
         ScaleText.Text = $"{zoom:0.#}×";

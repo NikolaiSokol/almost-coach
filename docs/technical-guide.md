@@ -22,7 +22,7 @@ With the .NET 10 SDK installed, run this in PowerShell from the repository root 
 
 The script builds the solution, runs the test suite and writes `artifacts/ALMOST-COACH.exe` and its SHA-256 checksum. The source archive does not include the executable.
 
-Pushing a version tag such as `v1.1.0-beta.2` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
+Pushing a version tag such as `v1.1.0-beta.3` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
 
 ## Build and test
 
@@ -214,10 +214,12 @@ With a complete Lat/Lon reference, the red arrow marks start/finish and points i
 
 **Review** works immediately after startup if the last summary was saved. During a drive, it becomes available after a measured corner or full lap. To analyze a separate recording, load a matching reference and choose **Review .ibt** or **Open .ibt** in Session Summary. This works with iRacing closed and the summary switch off. It uses the latest measured session in that file and does not replace your saved report. The displayed date comes from the recording's modification time.
 
-Scroll over the line to zoom up to 24×, drag to pan and choose **Fit** to reset. Switching passes preserves the view. Moving to another section fits its entire line.
+Scroll over the line to zoom up to 24×, drag to pan and choose **Fit** to reset. The view keeps part of the selected line visible. Switching passes preserves the zoom. Moving to another section fits its entire line and keeps **Lap** mode if you selected a pass.
 
 Enable disk telemetry in iRacing before the session. Keep the original GPS reference loaded. In **Review**, select **Pace** to see all measured sections. Click a highlighted segment or a section row. The first click checks the latest 64 `.ibt` files in Documents/iRacing/telemetry. If the recording is elsewhere or several recordings match, use **Choose .ibt**. If iRacing is still writing, wait for it to finish and reopen Review. Summaries saved before this feature lack the required pass identifiers.
 
 Use the upper arrows to move between available sections. **Lap** steps through individual passes, including partial laps. **Best** picks the fastest measured complete lap available for this section. **Typical** requires three valid GPS passes. Lime shows your median lateral position, the band spans the 10th to 90th percentiles and blue shows the reference. A median can combine positions from several laps. The arrows show travel direction.
 
-**Show details** plots brake and throttle by track position. Earlier pedal inputs are not necessarily faster. A dash means no reliable comparison. The summary stores timing and matching identifiers locally when enabled. The app reads the original recording on demand and never copies or deletes it.
+**Show details** plots brake and throttle by track position. A brake application belongs to the section where you released the pedal. If two releases compete or pedal data is incomplete, you can still see the line with a dash for the uncertain measurement. Earlier pedal inputs are not necessarily faster.
+
+The summary stores timing and matching identifiers locally when enabled. The app reads the original recording on demand and never copies or deletes it.

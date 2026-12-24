@@ -38,6 +38,7 @@ public sealed class LiveCoaching
     private readonly Layout expected;
     private readonly int maxLapSamples;
     private LiveSession? session;
+    private (int Number, int Rate)? sessionKey;
     private LiveFrame? previous;
     private LiveFrame? heldTime;
     private double lastRawInterval;
@@ -79,24 +80,21 @@ public sealed class LiveCoaching
     public LiveUpdate Disconnect(string reason = "Waiting for iRacing…")
     {
         session = null;
-        resetAnchor = null;
-        ResetContinuity();
+        sessionKey = null;
+        Interrupt();
         publishedReferenceLaps.Clear();
         return new(LiveState.Waiting, reason, []);
     }
 
+    // A read interruption ends the measurement, but the same run may resume.
+    public void Interrupt()
+    {
+        resetAnchor = null;
+        ResetContinuity();
+    }
+
     public LiveUpdate Add(LiveSession observedSession, LiveFrame frame)
     {
-        if (observedSession != session || (previous is { } prior &&
-            (frame.SessionNumber != prior.SessionNumber || frame.TickRate != prior.TickRate)))
-        {
-            ResetContinuity();
-            publishedReferenceLaps.Clear();
-            session = observedSession;
-            corners = null;
-            resetAnchor = null;
-        }
-
         if (!IsCompatible(expected, observedSession))
             return Lose(LiveState.Incompatible, "Reference and SDK track configuration must agree and the SDK must supply a valid length.");
 
@@ -115,6 +113,18 @@ public sealed class LiveCoaching
             return Lose(LiveState.ContinuityLost, "Invalid SDK sample.",
                 new("InvalidFrame", previous, frame, lapLabel, null, null));
 
+        // The last continuous frame can disappear on a gap. Only a trusted live
+        // frame can replace the run identity, never replay or invalid metadata.
+        var key = (frame.SessionNumber, frame.TickRate);
+        if (observedSession != session || sessionKey != key)
+        {
+            Interrupt();
+            publishedReferenceLaps.Clear();
+            session = observedSession;
+            sessionKey = key;
+            corners = null;
+        }
+
         if (resetAnchor is { } anchor && (anchor.Lap != frame.Lap || anchor.SessionNumber != frame.SessionNumber ||
             anchor.TickRate != frame.TickRate || frame.SessionState != 4))
             resetAnchor = null;
@@ -132,8 +142,8 @@ public sealed class LiveCoaching
                 return Duplicate(held, frame);
             heldTime = null;
             double span = frame.SessionTime - last.SessionTime;
-            if (followTicks != 1 || !IsNominalInterval(span, frame.TickRate) ||
-                !ForwardWithinLap(held, frame) || !SameBrakeBand(held.Pedals.Brake, frame.Pedals.Brake))
+            if (followTicks != 1 || held.Lap != frame.Lap ||
+                !CanBridgeClockStep(held.Pedals, frame.Pedals, span, 1d / frame.TickRate))
                 return RejectTiming(held, frame, followTicks);
 
             // The two measured anchors are one SDK period apart in this recorded
@@ -156,8 +166,8 @@ public sealed class LiveCoaching
             return Duplicate(last, frame);
 
         double dt = frame.SessionTime - last.SessionTime;
-        if (ticks == 1 && dt == 0 && lapLabelTrusted && IsNominalInterval(lastRawInterval, frame.TickRate) &&
-            ForwardWithinLap(last, frame) && SameBrakeBand(last.Pedals.Brake, frame.Pedals.Brake))
+        if (ticks == 1 && dt == 0 && lapLabelTrusted && last.Lap == frame.Lap &&
+            CanBridgeClockStep(last.Pedals, frame.Pedals, lastRawInterval, 1d / frame.TickRate))
         {
             heldTime = frame;
             return Status([]);
@@ -378,10 +388,13 @@ public sealed class LiveCoaching
 
     private static bool IsNominalInterval(double dt, int rate) => Math.Abs(dt - 1d / rate) <= ClockToleranceSeconds;
 
-    private static bool ForwardWithinLap(LiveFrame from, LiveFrame to) =>
-        from.Lap == to.Lap && IsAwayFromSeam(from.Pedals.LapFraction) &&
-        IsAwayFromSeam(to.Pedals.LapFraction) &&
-        to.Pedals.LapFraction - from.Pedals.LapFraction is > 0 and <= LapDetection.MaxStep;
+    // Both sides of a repeated SessionTime must pass this check. The caller
+    // verifies consecutive ticks, session and lap identity before using it.
+    public static bool CanBridgeClockStep(Sample from, Sample to, double anchorInterval, double period) =>
+        Math.Abs(anchorInterval - period) <= ClockToleranceSeconds &&
+        IsAwayFromSeam(from.LapFraction) && IsAwayFromSeam(to.LapFraction) &&
+        to.LapFraction - from.LapFraction is > 0 and <= LapDetection.MaxStep &&
+        SameBrakeBand(from.Brake, to.Brake);
 
     private static bool SameBrakeBand(double a, double b) =>
         (a < BrakeSettings.Release) == (b < BrakeSettings.Release) &&

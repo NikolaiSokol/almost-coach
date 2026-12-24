@@ -1,17 +1,18 @@
-## Beta 2 · Corner analysis and session review
+## Beta 3 · More reliable live feedback and racing line review
 
-Download **[ALMOST-COACH.exe](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.2/ALMOST-COACH.exe)** for Windows x64. Run it directly. The .NET runtime is included. This beta is unsigned. Compare the SHA-256 checksum with the attached file before running.
+Download **[ALMOST-COACH.exe](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.3/ALMOST-COACH.exe)** for Windows x64. Close the previous version and replace its EXE. The .NET runtime is included. This beta is unsigned. Compare the SHA-256 checksum with the attached file before running.
 
-### What's new
+### Fixes since Beta 2
 
-- **Corner Breakdown** splits your time difference into entry, middle and exit. Choose the metrics you want to see.
-- **Speed, throttle and steering** widgets compare your inputs with a reference by track position.
-- **Session Summary** shows your pace and consistency on a track map. It runs even with the widgets closed. It saves the latest summary locally by default. Turning it off removes the saved summary.
-- **Racing lines** compare a single lap or your typical line with the reference. Zoom in up to 24× and expand the pedal graphs.
-- **Offline review** opens an existing iRacing .ibt file without changing your saved summary. Load a matching reference and select **Review .ibt** or **Open .ibt**.
-- The main window now previews widgets and offers metric and imperial units.
+- **Live feedback** avoids repeat calls after a brief telemetry outage or replay. A new session can show its first braking result even after a gap.
+- **Racing lines** stay in view when you zoom into a hairpin. Selecting a pass keeps Lap mode active when you change sections.
+- **Recording review** uses recorded timestamps for braking and assigns each release to its section. Uncertain pedal markers and ambiguous best laps are left out. You can cancel a recording analysis even if a live report arrives.
+- **Garage 61** preserves the track layout when driver, car or track names contain separators. Invalid search results no longer enter the cache.
+- **Widgets** check more free positions before overlapping an existing overlay.
 
-[See screenshots and setup instructions](https://github.com/NikolaiSokol/almost-coach/tree/v1.1.0-beta.2#readme)
+Braking thresholds and live matching windows are unchanged.
+
+[See screenshots and setup instructions](https://github.com/NikolaiSokol/almost-coach/tree/v1.1.0-beta.3#readme)
 
 ### Before driving
 

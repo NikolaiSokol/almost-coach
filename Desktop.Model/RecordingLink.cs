@@ -98,7 +98,7 @@ public sealed class RecordingReview
         foreach (var f in frames)
         {
             token.ThrowIfCancellationRequested();
-            if (!f.Driving || f.Session != link.Number || !double.IsFinite(f.Time) ||
+            if (!f.Driving || f.Session != link.Number || f.SessionState is < 1 or > 6 || !double.IsFinite(f.Time) ||
                 !(f.Lat is >= -90 and <= 90 && f.Lon is >= -180 and <= 180 &&
                   f.Speed is >= 0 and < 200 && f.Brake is >= -1e-6 and <= 1.000001 &&
                   f.Gas is >= -1e-6 and <= 1.000001 && f.Fraction is >= 0 and <= 1))
@@ -118,8 +118,12 @@ public sealed class RecordingReview
             {
                 if (!marker.Matches(f) || !sections.TryGetValue(marker.Section, out var section)) continue;
                 if (!matches.TryAdd(marker, null)) { matches[marker] = null; continue; }
-                var finish = link.Finishes.FirstOrDefault(x => x.Time >= f.Time && x.Time - x.Seconds < f.Time);
-                matches[marker] = DrivingLine.FromRecording(section, buffer, summary.LengthMetres, rate, finish?.Seconds);
+                // Session time can repeat after a reset. Keep the pass but don't invent a
+                // fastest lap when more than one measured lap covers its timestamp.
+                var finishes = link.Finishes.Where(x => x.Time >= f.Time && x.Time - x.Seconds < f.Time)
+                    .Take(2).ToArray();
+                matches[marker] = DrivingLine.FromRecording(section, buffer, summary.LengthMetres, rate,
+                    finishes.Length == 1 ? finishes[0].Seconds : null);
             }
         }
         var lines = new List<DrivingLine>();

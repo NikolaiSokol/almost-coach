@@ -52,7 +52,21 @@ internal static class DesktopTests
         ("Pressure updates as a pair and clears on continuity, session and connection resets", PressureLifecycle),
         ("Both widgets publish fresh measurements after repeated same-lap pit returns", PitRestarts),
         ("Same-run duplicates stay hidden and appear in diagnostics", DuplicateDiagnostic),
-        ("Overlay stores keep independent positions and first placement avoids overlap", IndependentPositions)
+        ("Brief SDK outages interrupt measurements without rearming published zones", TransientOutage),
+        ("Watching a different session in replay preserves live duplicate protection", ReplaySession),
+        ("Overlay stores keep independent positions and first placement avoids overlap", IndependentPositions),
+        ("New widget uses remaining space when all adjacent positions are occupied", () =>
+        {
+            var monitor = new WorkArea(-1200, 0, 1200, 600);
+            var neighbour = new WorkArea(-750, 200, 300, 150);
+            WorkArea[] occupied = [neighbour, new(-750, 360, 300, 150), new(-750, 40, 300, 150),
+                new(-1060, 200, 300, 150), new(-440, 200, 300, 150)];
+            var free = OverlayPosition.FindAdjacent(monitor, neighbour, 300, 150, 10, occupied);
+            Require(free is { X: >= -1200 and <= -300, Y: >= 0 and <= 450 });
+            Require(free is { } p && occupied.All(area => p.X + 300 <= area.Left || p.X >= area.Left + area.Width ||
+                p.Y + 150 <= area.Top || p.Y >= area.Top + area.Height));
+            Require(OverlayPosition.FindAdjacent(monitor, neighbour, 300, 150, 10, [monitor]) == null);
+        })
     ];
 
     private static readonly Layout Track = new("Test Circuit", "Grand Prix");
@@ -595,6 +609,35 @@ internal static class DesktopTests
         Feed(state, 200, 450);
         Require(ComparisonCount(state) == 1 && state.Snapshot().Feedback is null);
         Require(state.DiagnosticLines().Count(line => line.Contains("Duplicate suppressed") && line.Contains("R01")) == 1);
+    }
+
+    private static void TransientOutage()
+    {
+        foreach (var kind in new[] { SdkUpdateKind.Stalled, SdkUpdateKind.ReadError })
+        {
+            var state = OpenWaitingOverlay();
+            Feed(state, 200, 450);
+            state.Accept(new(null, "No frames", kind));
+            Require(state.Snapshot() is { Connected: true, Feedback: null });
+            Feed(state, 200, 450);
+            Require(ComparisonCount(state) == 1 && state.Snapshot().Feedback == null);
+            state.Accept(Packet(451, pit: true));
+            Feed(state, 200, 450);
+            Require(ComparisonCount(state) == 2);
+        }
+    }
+
+    private static void ReplaySession()
+    {
+        var state = OpenWaitingOverlay();
+        Feed(state, 200, 450);
+        var replay = Packet(451, pit: true, sessionNumber: 7);
+        var packet = replay.Packet!;
+        state.Accept(replay with { Packet = packet with { Frame = packet.Frame with { IsReplay = true } } });
+        Require(state.Snapshot() is { Connected: true, Feedback: null });
+        Feed(state, 200, 450);
+        Require(ComparisonCount(state) == 1 && state.Snapshot().Feedback == null);
+        Require(!state.DiagnosticLines().Any(line => line.Contains("Simulator session 7")));
     }
 
     private static void PressureLifecycle()

@@ -48,11 +48,25 @@ public sealed record OverlayPosition(string Monitor, double Horizontal, double V
             new(neighbour.Left - width - gap, alignY),
             new(neighbour.Left + neighbour.Width + gap, alignY)
         };
+        var blocked = (occupied ?? []).Append(neighbour).Distinct().ToArray();
+        bool Fits(DesktopPoint point) =>
+            point.X >= work.Left && point.X + width <= right && point.Y >= work.Top && point.Y + height <= bottom &&
+            blocked.All(area => point.X + width <= area.Left || point.X >= area.Left + area.Width ||
+                                point.Y + height <= area.Top || point.Y >= area.Top + area.Height);
         foreach (var point in candidates)
-            if (point.X >= work.Left && point.X + width <= right && point.Y >= work.Top && point.Y + height <= bottom &&
-                (occupied is null || occupied.All(area => point.X + width <= area.Left || point.X >= area.Left + area.Width ||
-                    point.Y + height <= area.Top || point.Y >= area.Top + area.Height)))
-                return point;
+            if (Fits(point)) return point;
+
+        // A free rectangle can always slide up and left until it reaches an edge.
+        // Try those corners before falling back to another monitor.
+        var xs = blocked.Select(a => a.Left + a.Width).Prepend(work.Left).Distinct().ToArray();
+        var ys = blocked.Select(a => a.Top + a.Height).Prepend(work.Top).Distinct().ToArray();
+        foreach (int padding in new[] { gap, 0 })
+            foreach (int y in ys)
+                foreach (int x in xs)
+                {
+                    var point = new DesktopPoint(x + padding, y + padding);
+                    if (Fits(point)) return point;
+                }
         return null;
     }
 

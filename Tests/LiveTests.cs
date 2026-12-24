@@ -19,6 +19,9 @@ internal static class LiveTests
         ("Brake trace uses measured SDK time independently of the reference rate", LiveTrace),
         ("Disconnect, pit entry and reconnect clear pending comparisons", Reconnection),
         ("SDK session changes require a new continuous observation", SessionChange),
+        ("A new SDK session after a gap can publish a previously measured zone", SessionChangeAfterGap),
+        ("Replay and invalid SDK metadata cannot rearm a live zone", IgnoreUntrustedSession),
+        ("A read interruption drops partial measurements and retains duplicate protection", ReadInterruption),
         ("Partial initial laps and consecutive laps each publish once", Consecutive),
         ("Out-lap coaching starts after pit exit and withholds feedback for unseen zones", OutLap),
         ("Crash recovery discards interrupted braking and resumes during the same lap", CrashRecovery),
@@ -379,6 +382,50 @@ internal static class LiveTests
         Require(drive.Feedback.Count == 0);
         drive.Session = Session with { SubSessionId = 987 };
         Require(drive.Step(1501, 0).State == LiveState.WaitingForStart);
+    }
+
+    private static void SessionChangeAfterGap()
+    {
+        var brake = BrakeAt(300, 330);
+        var drive = new Drive(brake);
+        drive.Sweep(1200, 1450, brake);
+        Require(drive.Feedback.Count == 1);
+        Require(drive.Step(1440, 0).State == LiveState.ContinuityLost);
+        drive.SessionNumber++;
+        drive.Sweep(1200, 1450, brake);
+        Require(drive.Feedback.Count == 2);
+    }
+
+    private static void ReadInterruption()
+    {
+        double Brake(int i) => BrakeAt(300, 330)(i) + BrakeAt(600, 630)(i);
+        var drive = new Drive(Brake);
+        drive.Sweep(1200, 1615, Brake);
+        Require(drive.Feedback.Count == 1);
+        drive.Coach.Interrupt();
+        Require(drive.Coach.BufferedSamples == 0);
+        drive.Sweep(1616, 1750, Brake);
+        Require(drive.Feedback.Count == 1);
+        drive.Coach.Interrupt();
+        drive.Sweep(1200, 1750, Brake);
+        Require(drive.Feedback.Select(x => x.Result.ReferenceId).SequenceEqual(["R01", "R02"]));
+    }
+
+    private static void IgnoreUntrustedSession()
+    {
+        foreach (bool replay in new[] { true, false })
+        {
+            var brake = BrakeAt(300, 330);
+            var drive = new Drive(brake);
+            drive.Sweep(1200, 1450, brake);
+            Require(drive.Feedback.Count == 1);
+            var sample = drive.Last with { Tick = ++drive.Tick, IsReplay = replay,
+                SessionNumber = replay ? 2 : -1 };
+            Require(drive.Coach.Add(drive.Session, sample).State ==
+                (replay ? LiveState.OffTrack : LiveState.ContinuityLost));
+            drive.Sweep(1200, 1450, brake);
+            Require(drive.Feedback.Count == 1);
+        }
     }
 
     private static void Consecutive()
