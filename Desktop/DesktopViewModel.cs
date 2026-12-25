@@ -8,7 +8,7 @@ namespace AlmostCoach.Desktop;
 
 internal sealed class DesktopViewModel : INotifyPropertyChanged
 {
-    private readonly DesktopState state = new();
+    private readonly DesktopState state;
     private readonly object sync = new();
     private DesktopSnapshot view;
     private bool canImport = true;
@@ -21,8 +21,9 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
         state.DiagnosticAdded += test.Note;
     }
 
-    internal DesktopViewModel()
+    internal DesktopViewModel(OverlayModule selected = WidgetSettings.Default)
     {
+        state = new DesktopState(selected);
         view = state.Snapshot();
         ModuleOption Option(OverlayModule module, string name, string description) =>
             new(module, name, description, view.EnabledModules.HasFlag(module), enabled =>
@@ -168,7 +169,13 @@ internal sealed class DesktopViewModel : INotifyPropertyChanged
             snapshot = state.Snapshot();
         if (snapshot == view)
             return;
+        bool switchesChanged = snapshot.CheckedModules != view.CheckedModules;
         view = snapshot;
+        if (switchesChanged)
+        {
+            foreach (var item in BrakingModules.Concat(CornerModules).Append(Breakdown))
+                item.Sync(snapshot.CheckedModules.HasFlag(item.Module));
+        }
         PropertyChanged?.Invoke(this, new(nameof(View)));
     }
 
@@ -209,6 +216,13 @@ internal sealed class ModuleOption(OverlayModule module, string name, string des
     public OverlayModule Module => module;
     public string Name => name;
     public string Description => description;
+    public void Sync(bool value)
+    {
+        if (enabled == value) return;
+        enabled = value;
+        PropertyChanged?.Invoke(this, new(nameof(Enabled)));
+    }
+
     public bool Enabled
     {
         get => enabled;

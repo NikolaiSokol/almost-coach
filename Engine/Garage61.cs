@@ -47,7 +47,14 @@ public static partial class Garage61
         var header = ReadFields() ?? [];
         int position = RequiredColumn(header, "LapDistPct", path);
         int brake = RequiredColumn(header, "Brake", path);
-        int Optional(string name) => Array.FindIndex(header, h => h.Equals(name, StringComparison.OrdinalIgnoreCase));
+        // An ambiguous optional channel is unavailable. Never pick one of
+        // two competing traces based on the order of columns in the file.
+        int Optional(string name)
+        {
+            bool Matches(string h) => h.Equals(name, StringComparison.OrdinalIgnoreCase);
+            int first = Array.FindIndex(header, Matches);
+            return first == Array.FindLastIndex(header, Matches) ? first : -1;
+        }
         int speed = Optional("Speed"), throttle = Optional("Throttle"), yaw = Optional("YawRate");
         int steering = Optional("SteeringWheelAngle");
         int lat = Optional("Lat"), lon = Optional("Lon");

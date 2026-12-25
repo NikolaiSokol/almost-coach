@@ -43,7 +43,6 @@ internal sealed class LapDetection
 {
     internal const double PositionNoise = 1e-6;
     internal const double MaxStep = .005;
-    private const double TimeNoise = 1e-10;
 
     private readonly double period;
     private readonly bool observedLap;
@@ -81,10 +80,12 @@ internal sealed class LapDetection
     internal double Origin => positions[0];
     internal double Position => positions[^1];
     internal bool HasPending => start is not null;
+    internal int ClosedCount => closed.Count;
     internal double? PendingRelease => start is { } onset && release is { } end &&
-        Duration(onset, end) >= settings.MinSeconds ? end.Position : null;
+        MeetsMinimum(Duration(onset, end)) ? end.Position : null;
     internal double LastInLapPosition => positions[inLapCount - 1];
-    internal IEnumerable<Sample> EvidenceSamples => observedLap ? samples.Take(inLapCount) : samples;
+    // Exclude the next lap both for a live tail and for a CSV's trailing overlap.
+    internal IEnumerable<Sample> EvidenceSamples => samples.Take(observedLap ? inLapCount : count);
     internal double ElapsedSeconds => times[^1];
 
     internal double TimeAt(double index)
@@ -136,9 +137,19 @@ internal sealed class LapDetection
     {
         double floor = complete ? double.NegativeInfinity : StableFloor;
         return closed.Where(a => a.Start.Position > floor || (observedLap && a.Start.Position == floor))
-            .Select(a => new TimedEvent(ToEvent(a), a.Start.Index, a.Start.Position, a.End.Index))
-            .Where(item => item.Event.DurationSeconds >= settings.MinSeconds)
+            .Select(ToTimedEvent)
+            .Where(item => MeetsMinimum(item.Event.DurationSeconds))
             .OrderBy(item => item.Event.StartFraction).ToArray();
+    }
+
+    private TimedEvent ToTimedEvent(Application item)
+    {
+        // Complete revisits an initially unreleased CSV prefix. Crossings between
+        // two prefix rows belong to their recorded indices, one traversal earlier.
+        bool prefix = item.Start.Index > count;
+        int offset = prefix ? count : 0;
+        return new(ToEvent(item), item.Start.Index - offset, item.Start.Position - (prefix ? 1 : 0),
+            item.End.Index - offset);
     }
 
     internal double? IndexAt(double fraction)
@@ -167,15 +178,17 @@ internal sealed class LapDetection
         if (samples.Count > 0)
         {
             double previous = Position;
-            if (position - previous < -.5 && wraps == 0)
-                position = sample.LapFraction + ++wraps;
+            bool crossed = position - previous < -.5 && wraps == 0;
+            if (crossed)
+                position += 1;
             double change = position - previous;
-            string? violation = change < -PositionNoise ? "reversed distance" :
-                change > MaxStep ? "position gap" :
-                position - Origin > (observedLap ? 2 : 1 + MaxStep) ? "lap span exceeded" : null;
+            string? violation = change < -PositionNoise - MeasurementPrecision.Fraction ? "reversed distance" :
+                change > MaxStep + MeasurementPrecision.Fraction ? "position gap" :
+                position - Origin > (observedLap ? 2 : 1 + MaxStep) + MeasurementPrecision.Fraction ? "lap span exceeded" : null;
             if (violation is not null)
                 throw new InvalidDataException(FormattableString.Invariant(
                     $"Sample {samples.Count + 1}: {violation}; unwrapped={position:R}, previous accepted={previous:R}, step={change:R}, origin={Origin:R}, wraps={wraps}."));
+            if (crossed) wraps++;
             position = Math.Max(previous, position);
         }
 
@@ -203,7 +216,7 @@ internal sealed class LapDetection
 
     internal DetectionResult Complete()
     {
-        if (count < 2 || Origin + 1 - positions[count - 1] > MaxStep)
+        if (count < 2 || Origin + 1 - positions[count - 1] > MaxStep + MeasurementPrecision.Fraction)
             throw new InvalidDataException("A near-complete lap with samples spanning start/finish is required.");
         if (firstReleased < 0)
             throw new InvalidDataException("No released brake sample. The braking onset cannot be determined.");
@@ -227,8 +240,8 @@ internal sealed class LapDetection
 
         var events = closed.Select(ToEvent).OrderBy(e => e.StartFraction).ToArray();
         return new DetectionResult(
-            events.Where(e => e.DurationSeconds >= settings.MinSeconds).ToArray(),
-            events.Where(e => e.DurationSeconds < settings.MinSeconds)
+            events.Where(e => MeetsMinimum(e.DurationSeconds)).ToArray(),
+            events.Where(e => !MeetsMinimum(e.DurationSeconds))
                 .Select(e => new RejectedBrakingEvent(e, RejectionReason.BelowMinimumDuration)).ToArray());
     }
 
@@ -284,7 +297,9 @@ internal sealed class LapDetection
     }
 
     private bool IsBrief(Crossing end, Crossing onset) =>
-        Duration(end, onset) <= settings.MaxGapSeconds + TimeNoise;
+        Duration(end, onset) <= settings.MaxGapSeconds + MeasurementPrecision.Seconds;
+
+    private bool MeetsMinimum(double seconds) => seconds + MeasurementPrecision.Seconds >= settings.MinSeconds;
 
     private Crossing Shift(Crossing crossing) => new(crossing.Position + 1, crossing.Index + count, crossing.Seconds + count * period);
 

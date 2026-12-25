@@ -22,7 +22,7 @@ With the .NET 10 SDK installed, run this in PowerShell from the repository root 
 
 The script builds the solution, runs the test suite and writes `artifacts/ALMOST-COACH.exe` and its SHA-256 checksum. The source archive does not include the executable.
 
-Pushing a version tag such as `v1.1.0-beta.3` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
+Pushing a version tag such as `v1.1.0-beta.4` triggers the Windows release workflow. The tag must match the version in `Desktop/Desktop.csproj` prefixed with `v`. After a successful build and test run, GitHub publishes the EXE and checksum. Tags with a prerelease suffix are marked as pre-releases. Ordinary branch pushes do not publish a release.
 
 ## Build and test
 
@@ -32,6 +32,12 @@ Install the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.
 dotnet build
 dotnet run --project Tests --no-build
 ```
+
+The test executable includes 2,048 seeded CSV comparisons and 2,048 simulated live scenarios. A failure reports the scenario and seed. The CSV cases check early publications against the complete batch analysis. The live cases cover interruptions, repeated attempts, recovery and duplicate suppression. No driver files or simulator connection are required.
+
+Fixed synthetic laps also check publication ticks, measured deltas, brake traces, corner splits, speeds and finish times against values captured before the engine optimizations. Investigate any difference before updating those expected values. A separate allocation test guards against rebuilding the full reference during quiet frames or at the lap boundary.
+
+The Windows engine workflow runs the suite on branch pushes and pull requests. It has read-only repository access and does not publish a build.
 
 The test executable prints each result and exits with a nonzero status on failure. The projects use the .NET standard library and require no third-party packages.
 
@@ -103,9 +109,9 @@ The desktop restores the last successful import on launch. It saves the referenc
 The widget cards show static examples. Only floating overlays display your live measurements. The track outline comes from the reference GPS data and hides when the connected layout is unconfirmed or incompatible.
 
 1. Select **Import CSV** and choose the original Garage61 CSV on your computer, or select **Garage 61** to find a lap online. If the filename lacks track information, confirm the track and configuration in the import dialog.
-2. Enable any combination of **Braking point**, **Brake pressure** and **Brake trace**, and select **Start overlay**. You can open, position, or close the widgets with iRacing disconnected. The main window stays open and the widgets start with em dashes.
+2. Choose your widgets and select **Start overlay**. Your choices are remembered, including when all widgets are off. The app never reopens floating windows automatically. You can open and position them while disconnected. The main window stays open and the widgets show em dashes until data is available.
 3. Enter iRacing. The application automatically connects and shows the track, car, and compatibility in the main window. On a compatible layout, coaching starts once continuous forward on-track telemetry is available. Braking zones need enough observed telemetry to give feedback, including on the out-lap.
-4. The widgets stay open with em dashes in the pits, on an incompatible layout, or after a disconnect. Coaching resumes when conditions are met again. Closing one widget leaves the others running. **Stop overlay** closes all widgets. Background analysis continues if **Session Summary** is on.
+4. The widgets stay open with em dashes in the pits, on an incompatible layout, or after a disconnect. Coaching resumes when conditions are met again. Closing one widget with its X hides it for this run. While others are running, click its switch to bring it back. Use the switches to change the saved selection. **Stop overlay** closes all widgets. Background analysis continues if **Session Summary** is on.
 5. Open **Diagnostics** for recent connection, compatibility, continuity, and comparison entries.
 
 **Brake pressure** shows **YOU** and **REFERENCE** as whole percentages from the peak recorded brake input of the same completed, uniquely matched application. Ambiguity and unmatched events leave the last valid pressure reading visible until a new pressure pair or a coaching reset. The readings describe the normalized brake input, with no recommendation about how much pressure to apply.
@@ -194,9 +200,9 @@ Use **Review** to switch between three views. Focus highlights up to three recur
 
 Each section counts its own completed timed passes, including practice repeats. Pace fades 1–2 passes. Consistency needs 3 and fades 3–5. A grey stretch has no qualifying measurement for that view. Hover a coloured section for details or a row to pick it out on the map. With no GPS the table still works. The bars compare magnitudes within the current view. Map colours use fixed scales across sessions.
 
-Turn on **Session Summary**, load a compatible reference and drive. Leave the app running or minimized. No widgets are required. The status below the switch shows whether the app is waiting or analyzing. Select **?** for help. **Review** opens the latest results once a measured corner or full lap is available. No window opens automatically. The next stint in the same simulator session continues the totals.
+Turn on **Save session summary**, load a compatible reference and drive. Leave the app running or minimized. No widgets are required. The status below the switch shows whether the app is waiting or analyzing. Select **?** for help. **Review** opens the latest results once a measured corner or full lap is available. No window opens automatically. The next stint in the same simulator session continues the totals.
 
-The switch is on by default and keeps one local summary across restarts. Your choice is remembered if you turn it off. Switching it off records your preference before deleting the saved copy. If another app holds the report open, a warning tells you the file remains on disk. The app ignores that file while the switch is off. Running widgets still build a review in memory until you close the app. To stop all analysis, turn off Session Summary and close the overlays.
+The switch is on by default and keeps one local summary across restarts. Your choice is remembered if you turn it off. If a saved summary exists, turning the switch off asks for confirmation. Cancel keeps background analysis and the saved report. Confirming disables background saving and removes the saved summary. Your .ibt recordings are untouched. If another app holds the report open, a warning tells you the file remains on disk. The app ignores that file while the switch is off. Running widgets still build a review in memory until you close the app. To stop all analysis, turn off Session Summary and close the overlays.
 
 Pit stops and brief telemetry stalls preserve session totals. In offline testing, iRacing may reuse both session IDs. When both are zero, a full SDK disconnect separates the next run from the previous review. If the status says **Lap times only**, reimport a reference with Speed and YawRate to enable corner analysis.
 
@@ -214,12 +220,19 @@ With a complete Lat/Lon reference, the red arrow marks start/finish and points i
 
 **Review** works immediately after startup if the last summary was saved. During a drive, it becomes available after a measured corner or full lap. To analyze a separate recording, load a matching reference and choose **Review .ibt** or **Open .ibt** in Session Summary. This works with iRacing closed and the summary switch off. It uses the latest measured session in that file and does not replace your saved report. The displayed date comes from the recording's modification time.
 
-Scroll over the line to zoom up to 24×, drag to pan and choose **Fit** to reset. The view keeps part of the selected line visible. Switching passes preserves the zoom. Moving to another section fits its entire line and keeps **Lap** mode if you selected a pass.
+Select **Compare sections** or click a map segment or row in Summary to see the line and pedal charts together. When you open a separate .ibt file, the comparison opens directly if available. Select **‹ Summary** to return to Focus, Pace and Consistency.
+
+Hover over a graph or the line to inspect both cars at the same track position. Click to pin or release the cursor. Use the left and right arrow keys on a focused plot to step through the samples. Hold Shift for larger steps. Scroll over the line to zoom up to 24×, drag to pan and choose **Fit** to reset. Changing passes preserves the view. Selecting a different section refits the line.
 
 Enable disk telemetry in iRacing before the session. Keep the original GPS reference loaded. In **Review**, select **Pace** to see all measured sections. Click a highlighted segment or a section row. The first click checks the latest 64 `.ibt` files in Documents/iRacing/telemetry. If the recording is elsewhere or several recordings match, use **Choose .ibt**. If iRacing is still writing, wait for it to finish and reopen Review. Summaries saved before this feature lack the required pass identifiers.
 
-Use the upper arrows to move between available sections. **Lap** steps through individual passes, including partial laps. **Best** picks the fastest measured complete lap available for this section. **Typical** requires three valid GPS passes. Lime shows your median lateral position, the band spans the 10th to 90th percentiles and blue shows the reference. A median can combine positions from several laps. The arrows show travel direction.
+Use the arrows by the section name or the map to move between sections. The left column always shows median time differences over all timed passes. Only passes with a continuous matched GPS line can be selected on the right.
 
-**Show details** plots brake and throttle by track position. A brake application belongs to the section where you released the pedal. If two releases compete or pedal data is incomplete, you can still see the line with a dash for the uncertain measurement. Earlier pedal inputs are not necessarily faster.
+- **Typical** shows the median line and the middle 80% of positions after three GPS passes. Timing uses all measured passes. The phase medians can add up to a different value than the median total.
+- **Best lap** shows this section on the quickest complete lap available here.
+- **Best section** shows your quickest timed pass here, including partial laps and Active Reset attempts. The comparison between the two best passes uses unrounded times.
+- **Pass** lists individual attempts. Use the arrows beside it to step through them. For older summaries without individual times, reopen the original .ibt with the matching reference.
+
+Click a pedal event to jump to the reference point. The shaded span marks the distance between events. The cursor uses the nearest chart sample, so its position can differ slightly from the event. If braking started before the plot, you can still compare positions. **Full throttle** means the first input of at least 99.99% after pickup. Check the graph too, since holding 99% can move this marker much later. A dash means the measurement is unavailable or ambiguous.
 
 The summary stores timing and matching identifiers locally when enabled. The app reads the original recording on demand and never copies or deletes it.

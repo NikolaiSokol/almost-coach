@@ -18,6 +18,24 @@ internal static class CornerTests
     private static LiveFrame Frame(int tick, int x) => new(tick, 60, tick / 60d, 0, x / 1000,
         new Sample(x % 1000 / 1000d, 0) { Throttle = x % 1000 / 1000d, SteeringRadians = -.5 }, 60, true, false, false, 4, false);
     private static LiveCoaching Coach() => new(Reference, Track);
+
+    private static DrivingLine? ReadLine(int? gpsJump = null, int? missingThrottle = null)
+    {
+        var reference = Reference with { Samples = Reference.Samples.Select((s, i) => s with
+        {
+            Latitude = 45 + i / 111195d, Longitude = 3, Throttle = i == missingThrottle ? null : s.Throttle
+        }).ToArray() };
+        var frames = reference.Samples.Take(441).Select((p, i) => new DiskFrame(i, 0, 0, i / 60d, true,
+            p.LapFraction, 60, p.Latitude!.Value, i == gpsJump ? 4 : 3, 0, .5) { SessionState = 4 });
+        var summary = new SessionSummary(default, "Track", "Car", "Name", null, 0, null, null, 1,
+            [new SectionLoss(1, 1, 0, 0, "", 0, 0, 0, 0, null) { Start = 200, End = 440 }])
+        {
+            LengthMetres = 1000,
+            Recording = new(0, 0, 0, RecordingLink.ReferenceKey(reference), [PassLink.From(1, Frame(440, 440))], [])
+        };
+        return RecordingReview.Read(summary, reference, frames, 60).Lines.SingleOrDefault();
+    }
+
     private static void Check(bool condition)
     {
         if (!condition) throw new Exception("Corner assertion failed");
@@ -129,13 +147,16 @@ internal static class CornerTests
             var original = new CornerAnalysis(normal, 1000);
             var map = TrackMap.Build(normal, 1000);
             Check(map.Length > 0 && original.Windows.Count == 2);
-            foreach (var start in new[] { 300, 950 })
+            foreach (var start in new[] { 0, 3, 300, 950 })
+            foreach (var overlap in new[] { 0, 2 })
             {
-                var rotated = normal with { Samples = gps.Skip(start).Concat(gps.Take(start)).ToArray() };
+                var rows = gps.Skip(start).Concat(gps.Take(start)).Concat(gps.Skip(start).Take(overlap)).ToArray();
+                var rotated = normal with { Samples = rows };
                 BrakingDetector.Detect(rotated);
                 var analysis = new CornerAnalysis(rotated, 1000);
                 Check(analysis.Windows.SequenceEqual(original.Windows));
                 Check(TrackMap.Build(rotated, 1000).SequenceEqual(map));
+                Check(rotated.FromStartLine().SequenceEqual(gps));
                 int count = 0;
                 for (int i = 0; i < gps.Length; i++)
                     if (analysis.Add(i / 1000d, 60, null, sessionTime: i / 60d) is { } r)
@@ -145,6 +166,16 @@ internal static class CornerTests
                     }
                 Check(count == 2);
             }
+        }),
+        ("A repeated export prefix with missing yaw cannot erase measured corners", () =>
+        {
+            var samples = Reference.Samples;
+            var rotated = Reference with { Samples = [.. samples.Skip(300), .. samples.Take(300),
+                new(.300, 0), new(.301, 0)] };
+            BrakingDetector.Detect(rotated);
+            Check(new CornerAnalysis(rotated, 1000).Windows.SequenceEqual(new CornerAnalysis(Reference, 1000).Windows));
+            Check(rotated.FromStartLine().SequenceEqual(samples));
+            Check(rotated.Samples[0] == samples[300] && rotated.Samples[^1].YawRate == null);
         }),
         ("Summary preference survives a locked report and missing report independently", () =>
         {
@@ -376,6 +407,94 @@ internal static class CornerTests
             for (int i = 100; i < 380; i++)
                 result = c.Add(i / 1000d, 60, null, sessionTime: i == 300 ? null : i / 60d) ?? result;
             Check(result is { Timing: null });
+        }),
+        ("An exact entry sample isolates both windows from earlier missing channels", () =>
+        {
+            foreach (var window in new CornerAnalysis(Reference, 1000).Windows)
+            {
+                int entry = (int)window.EntryMetres;
+                Check(entry == window.EntryMetres);
+                var samples = Reference.Samples.ToArray();
+                samples[entry - 1] = samples[entry - 1] with { Throttle = null, SteeringRadians = null };
+                var analysis = new CornerAnalysis(Reference with { Samples = samples }, 1000);
+                CornerResult? result = null;
+                for (int i = 100; i < 550; i++)
+                {
+                    var s = samples[i];
+                    var r = analysis.Add(s.LapFraction, 60, s.Throttle, s.SteeringRadians,
+                        i == entry - 1 ? null : i / 60d);
+                    if (r?.Window == window) result = r;
+                    else if (r != null) Check(r is { Timing: null, Throttle.Count: 0, Steering.Count: 0 });
+                    if (result != null) break;
+                }
+                Check(result is { Timing: not null, Throttle.Count: > 0, Steering.Count: > 0 });
+                Check(Math.Abs(result!.Timing!.Total) < 1e-8);
+            }
+        }),
+        ("A reference gap before an exact entry sample is outside the measured window", () =>
+        {
+            var windows = new CornerAnalysis(Reference, 1000).Windows;
+            int entry = (int)windows[0].EntryMetres;
+            var samples = Reference.Samples.Where((_, i) => i < entry - 5 || i >= entry).ToArray();
+            Check(new CornerAnalysis(Reference with { Samples = samples }, 1000).Windows.SequenceEqual(windows));
+        }),
+        ("A bad GPS lead-in does not remove valid section coverage", () =>
+        {
+            Check(ReadLine(gpsJump: 150) != null);
+            Check(ReadLine(gpsJump: 250) == null);
+        }),
+        ("Exact pedal samples stay visible beside a missing neighbour", () =>
+        {
+            var start = ReadLine(missingThrottle: 199)!.Reference;
+            Check(start.Points[0].Gas == .2);
+            var inside = ReadLine(missingThrottle: 300)!.Reference;
+            Check(inside.Points[100].Gas == null && inside.Points[101].Gas == .301);
+        }),
+        ("Accepted position noise retains the sampled speed and missing throttle", () =>
+        {
+            var coach = Coach();
+            CornerResult? result = null;
+            for (int i = 100; i < 380; i++)
+            {
+                var f = Frame(i, i);
+                if (i == 301) f = f with { Pedals = new(.2999999, 0), SpeedMetresPerSecond = 55 };
+                result = coach.Add(Session, f).Corner ?? result;
+            }
+            Check(result is { Timing: not null, Driver.MinimumKmh: 198, Throttle.Count: 0 });
+        }),
+        ("Five metres of corner coverage are inclusive after fraction scaling", () =>
+        {
+            bool Published(double extra)
+            {
+                var analysis = new CornerAnalysis(Reference, 1000);
+                for (int i = 200; i < 370; i++)
+                {
+                    if (i is > 249 and < 254) continue;
+                    double x = i + .3 + (i == 254 ? extra : 0);
+                    if (analysis.Add(x / 1000, 60, .5) != null) return true;
+                }
+                return false;
+            }
+            Check(Published(0) && !Published(.0001));
+        }),
+        ("Throttle holds include exactly five metres of lift and ten of pickup", () =>
+        {
+            CornerReview Measure(double lift, double last)
+            {
+                TracePoint[] gas = [new(3.2, 0, 1), new(lift, .05, 1), new(9.4, .1, 1),
+                    new(14.4, .1, 1), new(last, .1, 1)];
+                return CornerReview.Measure(1, new(new(1, 100, 120), new(90, 90), new(90, 90), gas, []));
+            }
+            Check(Measure(8.2, 19.4).Driver10 == 9.4);
+            Check(Measure(8.1999, 19.4).Driver10 == null && Measure(8.2, 19.3999).Driver10 == null);
+        }),
+        ("An exact ten-percent sample preserves the start of a sustained pickup", () =>
+        {
+            var analysis = new CornerAnalysis(Reference, 1000);
+            CornerResult? result = null;
+            for (int i = 200; i < 370; i++)
+                result ??= analysis.Add(i / 1000d, 60, i < 300 ? 0 : i == 300 ? .8 : .1);
+            Check(CornerReview.Measure(1, result!).Driver10 == 300 - result!.Window.EntryMetres);
         }),
         ("Breakdown works alone and clears on interrupted coverage and pits", () =>
         {

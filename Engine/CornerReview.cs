@@ -20,7 +20,7 @@ public sealed record CornerReview(int Lap, int Section, double Start, double End
             for (int i = 0; i < gas.Count; i++)
             {
                 if (Value(i) > .05) start = i + 1;
-                else if (gas[i].Metres - gas[start].Metres >= 5) anchor = i;
+                else if (gas[i].Metres - gas[start].Metres >= 5 - MeasurementPrecision.Metres) anchor = i;
             }
             if (anchor < 0) return (-1, -1);
             int Sustained(double threshold)
@@ -29,7 +29,7 @@ public sealed record CornerReview(int Lap, int Section, double Start, double End
                 for (int i = anchor; i < gas.Count; i++)
                 {
                     if (Value(i) < threshold) first = i + 1;
-                    else if (gas[i].Metres - gas[first].Metres >= 10) return first;
+                    else if (gas[i].Metres - gas[first].Metres >= 10 - MeasurementPrecision.Metres) return first;
                 }
                 return -1;
             }

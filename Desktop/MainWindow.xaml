@@ -3,8 +3,8 @@
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:local="clr-namespace:AlmostCoach.Desktop"
   xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-  Title="ALMOST COACH" Icon="Assets/app.ico" WindowStyle="None" Width="490" Height="802" MinWidth="450" MinHeight="465"
-  Background="{StaticResource OverlayBrush}" Foreground="{StaticResource TextBrush}"
+  Title="ALMOST COACH" Icon="Assets/app.ico" WindowStyle="None" Width="520" Height="745" MinWidth="450" MinHeight="465"
+  Background="#0E141D" Foreground="{StaticResource TextBrush}"
   FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
   WindowStartupLocation="CenterScreen" Loaded="OnLoaded" Closing="OnClosing">
   <shell:WindowChrome.WindowChrome>
@@ -38,17 +38,51 @@
       </Setter>
     </Style>
     <BooleanToVisibilityConverter x:Key="BoolVisibility"/>
-    <SolidColorBrush x:Key="CardBrush" Color="#18202C"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#18222F"/>
+    <Style x:Key="OptionButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#222E3D"/>
+      <Setter Property="BorderBrush" Value="#3A495B"/>
+      <Setter Property="Padding" Value="11,5"/>
+    </Style>
+    <Style x:Key="Subtitle" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
+      <Setter Property="Foreground" Value="#B5C2D1"/>
+    </Style>
+    <Style x:Key="HomeSwitch" TargetType="CheckBox" BasedOn="{StaticResource ModuleToggle}">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border Background="Transparent" Padding="6">
+              <Grid Width="35" Height="19">
+                <Border x:Name="Track" Background="#455264" CornerRadius="10" BorderThickness="1"/>
+                <Ellipse x:Name="Thumb" Width="13" Height="13" Margin="3,0" HorizontalAlignment="Left" Fill="#E4EAF1"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Track" Property="Background" Value="{StaticResource AccentBrush}"/>
+                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                <Setter TargetName="Thumb" Property="Fill" Value="#151C23"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Track" Property="BorderBrush" Value="{StaticResource TextBrush}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="GroupTitle" TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
       <Setter Property="Foreground" Value="{StaticResource OverlayMutedBrush}"/>
       <Setter Property="FontSize" Value="11"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style x:Key="Tile" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource CardBrush}"/>
-      <Setter Property="CornerRadius" Value="7"/>
-      <Setter Property="Padding" Value="13,4,7,9"/>
+      <Setter Property="Background" Value="#1C2836"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Padding" Value="12,2,6,6"/>
       <Setter Property="Margin" Value="0,0,0,8"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="#384657"/>
     </Style>
     <DataTemplate x:Key="ModuleRow">
       <Border ToolTip="{Binding Description}">
@@ -56,121 +90,82 @@
           <Style TargetType="Border" BasedOn="{StaticResource Tile}">
             <Style.Triggers>
               <DataTrigger Binding="{Binding Enabled}" Value="False">
-                <Setter Property="Background" Value="#141B25"/>
+                <Setter Property="Background" Value="#151E2A"/>
+                <Setter Property="BorderBrush" Value="#233043"/>
               </DataTrigger>
             </Style.Triggers>
           </Style>
         </Border.Style>
         <StackPanel>
           <DockPanel>
-            <CheckBox DockPanel.Dock="Right" x:Name="Toggle" Style="{StaticResource ModuleToggle}"
+            <CheckBox DockPanel.Dock="Right" x:Name="Toggle" Style="{StaticResource HomeSwitch}"
                       IsChecked="{Binding Enabled, Mode=TwoWay}" AutomationProperties.Name="{Binding Name}"
                       AutomationProperties.HelpText="{Binding Description}"/>
-            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
           </DockPanel>
-          <local:ModulePreview x:Name="Preview" Module="{Binding Module}" Height="30" Margin="0,1,7,0"
+          <local:ModulePreview x:Name="Preview" Module="{Binding Module}" Height="29" Margin="0,0,6,0"
                 Units="{Binding DataContext.View.Units, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                 AutomationProperties.Name="Example" IsHitTestVisible="False"/>
         </StackPanel>
       </Border>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding IsChecked, ElementName=Toggle}" Value="False">
-          <Setter TargetName="Preview" Property="Opacity" Value="0.46"/>
+          <Setter TargetName="Preview" Property="Opacity" Value="0.82"/>
         </DataTrigger>
       </DataTemplate.Triggers>
     </DataTemplate>
   </Window.Resources>
   <Grid>
-  <Grid Margin="22,12,19,16">
+  <Grid Margin="21,11,18,18">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <StackPanel Margin="0,0,0,13">
-      <TextBlock FontSize="35" FontWeight="Bold" TextWrapping="NoWrap" AutomationProperties.Name="ALMOST COACH">
+    <StackPanel Margin="0,0,0,14">
+      <TextBlock FontSize="30" FontWeight="Bold" TextWrapping="NoWrap" AutomationProperties.Name="ALMOST COACH">
         <Run Text="ALMOST" Foreground="{StaticResource AccentBrush}"/><Run Text=" COACH"/>
       </TextBlock>
-      <TextBlock Text="For drivers who are almost fast." Style="{StaticResource MutedText}" Margin="1,0,0,0"/>
+      <TextBlock Text="For drivers who are almost fast." Style="{StaticResource Subtitle}" Margin="1,0,0,0"/>
     </StackPanel>
 
+    <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="#1D2733"
+            CornerRadius="5" Padding="9,4" Margin="0,0,3,15">
+      <StackPanel Orientation="Horizontal">
+        <Ellipse Width="7" Height="7" Margin="0,0,7,0">
+          <Ellipse.Style>
+            <Style TargetType="Ellipse">
+              <Setter Property="Fill" Value="{StaticResource OverlayMutedBrush}"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding View.Connected}" Value="True">
+                  <Setter Property="Fill" Value="{StaticResource GainBrush}"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Ellipse.Style>
+        </Ellipse>
+        <TextBlock Text="{Binding View.Connection}" FontSize="12" Foreground="#D8E0EB"/>
+      </StackPanel>
+    </Border>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                   Focusable="False" Padding="0,0,3,0">
       <ScrollViewer.Resources>
-        <Style TargetType="ScrollBar">
-          <Setter Property="Width" Value="8"/>
-          <Setter Property="Margin" Value="3,0,0,0"/>
-          <Setter Property="Template">
-            <Setter.Value>
-              <ControlTemplate TargetType="ScrollBar">
-                <Track x:Name="PART_Track" IsDirectionReversed="True">
-                  <Track.DecreaseRepeatButton>
-                    <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False">
-                      <RepeatButton.Template>
-                        <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
-                      </RepeatButton.Template>
-                    </RepeatButton>
-                  </Track.DecreaseRepeatButton>
-                  <Track.Thumb>
-                    <Thumb>
-                      <Thumb.Template>
-                        <ControlTemplate TargetType="Thumb">
-                          <Border x:Name="Handle" Background="{StaticResource BorderBrush}" CornerRadius="2"/>
-                          <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                              <Setter TargetName="Handle" Property="Background" Value="{StaticResource MutedBrush}"/>
-                            </Trigger>
-                          </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                      </Thumb.Template>
-                    </Thumb>
-                  </Track.Thumb>
-                  <Track.IncreaseRepeatButton>
-                    <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False">
-                      <RepeatButton.Template>
-                        <ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate>
-                      </RepeatButton.Template>
-                    </RepeatButton>
-                  </Track.IncreaseRepeatButton>
-                </Track>
-                <ControlTemplate.Triggers>
-                  <Trigger Property="IsEnabled" Value="False">
-                    <Setter TargetName="PART_Track" Property="Visibility" Value="Hidden"/>
-                  </Trigger>
-                </ControlTemplate.Triggers>
-              </ControlTemplate>
-            </Setter.Value>
-          </Setter>
-        </Style>
+        <Style TargetType="ScrollBar" BasedOn="{StaticResource DarkScrollBar}"/>
       </ScrollViewer.Resources>
       <StackPanel>
-        <Border Background="{StaticResource CardBrush}" CornerRadius="9" Padding="16,13">
+        <Border Background="{StaticResource CardBrush}" CornerRadius="10" Padding="15,11,15,12">
           <StackPanel>
             <DockPanel>
               <local:TrackThumbnail DockPanel.Dock="Right" Route="{Binding Route}" VerticalAlignment="Center"
                   ToolTip="Reference lap" Visibility="{Binding View.ShowRoute, Converter={StaticResource BoolVisibility}}"/>
               <StackPanel VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal">
-                  <Ellipse Width="8" Height="8" Margin="0,0,7,0">
-                    <Ellipse.Style>
-                      <Style TargetType="Ellipse">
-                        <Setter Property="Fill" Value="{StaticResource OverlayMutedBrush}"/>
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding View.Connected}" Value="True">
-                            <Setter Property="Fill" Value="{StaticResource GainBrush}"/>
-                          </DataTrigger>
-                        </Style.Triggers>
-                      </Style>
-                    </Ellipse.Style>
-                  </Ellipse>
-                  <TextBlock Text="{Binding View.Connection}" FontWeight="SemiBold"/>
-                </StackPanel>
-                <TextBlock Text="{Binding View.TrackLabel}" FontSize="17" FontWeight="SemiBold" Margin="0,4,0,0"/>
-                <TextBlock Text="{Binding View.CarLabel}" Foreground="{StaticResource OverlayMutedBrush}">
+                <TextBlock Text="{Binding View.CardHeading}" Style="{StaticResource GroupTitle}"/>
+                <TextBlock Text="{Binding View.TrackHeading}" FontSize="18" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                <TextBlock Text="{Binding View.TrackDetails}" Foreground="#B5C2D1" FontSize="13.5">
                   <TextBlock.Style>
                     <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
                       <Style.Triggers>
-                        <DataTrigger Binding="{Binding View.CarLabel}" Value="">
+                        <DataTrigger Binding="{Binding View.TrackDetails}" Value="">
                           <Setter Property="Visibility" Value="Collapsed"/>
                         </DataTrigger>
                       </Style.Triggers>
@@ -179,17 +174,15 @@
                 </TextBlock>
               </StackPanel>
             </DockPanel>
-            <Border Height="1" Background="{StaticResource OverlayRuleBrush}" Margin="0,12,0,9"/>
-            <DockPanel>
-              <TextBlock Text="REFERENCE" Style="{StaticResource GroupTitle}" Margin="0,0,8,0"/>
-              <TextBlock FontSize="12" TextAlignment="Right" Visibility="{Binding View.HasReference, Converter={StaticResource BoolVisibility}}">
+            <Border Height="1" Background="{StaticResource OverlayRuleBrush}" Margin="0,10,0,7"/>
+            <DockPanel Visibility="{Binding View.Connected, Converter={StaticResource BoolVisibility}}">
+              <TextBlock Text="REFERENCE LAP" Style="{StaticResource GroupTitle}" Margin="0,0,8,0"/>
+              <TextBlock Text="{Binding View.TrackStatus}" FontSize="12" TextAlignment="Right">
                 <TextBlock.Style>
                   <Style TargetType="TextBlock" BasedOn="{StaticResource MutedText}">
-                    <Setter Property="Text" Value="{Binding View.CompatibilityText}"/>
                     <Style.Triggers>
                       <DataTrigger Binding="{Binding View.Compatible}" Value="True">
                         <Setter Property="Foreground" Value="{StaticResource GainBrush}"/>
-                        <Setter Property="Text" Value="✓  Compatible"/>
                       </DataTrigger>
                       <DataTrigger Binding="{Binding View.Compatibility}" Value="Mismatch">
                         <Setter Property="Foreground" Value="{StaticResource NoticeBrush}"/>
@@ -201,14 +194,14 @@
             </DockPanel>
             <DockPanel Margin="0,3,0,0">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" IsEnabled="{Binding CanImport}">
-                <Button Click="OnGarage" Margin="0,0,7,0" Padding="10,6" Background="#222D3B"
+                <Button Click="OnGarage" Margin="0,0,7,0" Style="{StaticResource OptionButton}"
                         ToolTip="Import from Garage 61" AutomationProperties.Name="Import from Garage 61">
                   <StackPanel Orientation="Horizontal">
                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE753;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBlock Text="Garage 61"/>
                   </StackPanel>
                 </Button>
-                <Button Click="OnImport" Padding="10,6" Background="#222D3B" AutomationProperties.Name="Import CSV"
+                <Button Click="OnImport" Style="{StaticResource OptionButton}" AutomationProperties.Name="Import CSV"
                         ToolTip="Choose a CSV file on this computer" AutomationProperties.AutomationId="ImportReference">
                   <StackPanel Orientation="Horizontal">
                     <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8E5;" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -216,11 +209,11 @@
                   </StackPanel>
                 </Button>
               </StackPanel>
-              <StackPanel VerticalAlignment="Center" Margin="0,0,6,0">
-                <TextBlock Text="{Binding View.ReferenceTime}" FontSize="23" FontWeight="SemiBold"
+              <WrapPanel VerticalAlignment="Center" Margin="0,0,6,0">
+                <TextBlock Text="{Binding View.ReferenceTime}" FontSize="20" FontWeight="SemiBold" Margin="0,0,9,0" VerticalAlignment="Center"
                            Visibility="{Binding View.HasReference, Converter={StaticResource BoolVisibility}}"/>
-                <TextBlock Text="{Binding View.ReferenceName}" Foreground="{StaticResource OverlayMutedBrush}"/>
-              </StackPanel>
+                <TextBlock Text="{Binding View.ReferenceName}" VerticalAlignment="Center" Foreground="#B5C2D1"/>
+              </WrapPanel>
             </DockPanel>
             <TextBlock Text="{Binding View.ReferenceDetails}" FontSize="12">
               <TextBlock.Style>
@@ -251,68 +244,71 @@
           </StackPanel>
         </Border>
 
-        <Grid Margin="0,14,0,7" ToolTip="Examples only. Start overlay to see your live results.">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition/>
-            <ColumnDefinition Width="10"/>
-            <ColumnDefinition/>
-          </Grid.ColumnDefinitions>
-          <TextBlock Text="BRAKING" Style="{StaticResource GroupTitle}"/>
-          <TextBlock Grid.Column="2" Text="CORNER ANALYSIS" Style="{StaticResource GroupTitle}"/>
-          <TextBlock Grid.Column="2" Text="Examples" HorizontalAlignment="Right" Style="{StaticResource MutedText}" FontSize="11"/>
-        </Grid>
+        <DockPanel Margin="0,11,0,7" ToolTip="Examples only. Start overlay to see your live results.">
+          <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Orientation="Horizontal">
+            <Ellipse Fill="{StaticResource AccentBrush}" Width="8" Height="8" Margin="0,0,6,0"/>
+            <TextBlock Text="You" Margin="0,0,15,0"/>
+            <Rectangle Fill="{StaticResource ReferenceBrush}" Width="8" Height="8" RadiusX="2" RadiusY="2" Margin="0,0,6,0"/>
+            <TextBlock Text="Reference"/>
+          </StackPanel>
+          <TextBlock Text="Widget previews" Style="{StaticResource SectionLabel}" FontSize="15"/>
+        </DockPanel>
         <Grid>
           <Grid.ColumnDefinitions>
             <ColumnDefinition/>
-            <ColumnDefinition Width="10"/>
+            <ColumnDefinition Width="8"/>
             <ColumnDefinition/>
           </Grid.ColumnDefinitions>
           <ItemsControl ItemsSource="{Binding BrakingModules}" ItemTemplate="{StaticResource ModuleRow}" AutomationProperties.Name="Braking"/>
           <ItemsControl Grid.Column="2" ItemsSource="{Binding CornerModules}" ItemTemplate="{StaticResource ModuleRow}" AutomationProperties.Name="Corner Analysis"/>
         </Grid>
-        <Border Style="{StaticResource Tile}" ToolTip="{Binding Breakdown.Description}">
+        <Border ToolTip="{Binding Breakdown.Description}" Margin="0">
+          <Border.Style>
+            <Style TargetType="Border" BasedOn="{StaticResource Tile}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Breakdown.Enabled}" Value="False">
+                  <Setter Property="Background" Value="#151E2A"/>
+                  <Setter Property="BorderBrush" Value="#233043"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
           <StackPanel>
             <DockPanel LastChildFill="False">
-              <CheckBox x:Name="BreakdownToggle" DockPanel.Dock="Right" Style="{StaticResource ModuleToggle}"
+              <CheckBox x:Name="BreakdownToggle" DockPanel.Dock="Right" Style="{StaticResource HomeSwitch}"
                         IsChecked="{Binding Breakdown.Enabled, Mode=TwoWay}" AutomationProperties.Name="Corner Breakdown"/>
-              <TextBlock VerticalAlignment="Center" Text="{Binding Breakdown.Name}" FontWeight="SemiBold"/>
+              <TextBlock VerticalAlignment="Center" Text="{Binding Breakdown.Name}" FontSize="14" FontWeight="SemiBold"/>
               <Button FontFamily="Segoe MDL2 Assets" Content="&#xE713;" Background="Transparent" BorderThickness="0"
                       Padding="9,6" Click="CustomizeBreakdown" ToolTip="Customize Corner Breakdown"
                       AutomationProperties.Name="Customize Corner Breakdown"/>
+              <TextBlock x:Name="TotalSample" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="14" Margin="0,0,6,0"/>
             </DockPanel>
-            <UniformGrid Rows="1">
-              <UniformGrid.Style>
-                <Style TargetType="UniformGrid">
+            <StackPanel x:Name="BreakdownPreview" Margin="0,0,6,0">
+              <StackPanel.Style>
+                <Style TargetType="StackPanel">
                   <Style.Triggers>
-                    <DataTrigger Binding="{Binding IsChecked, ElementName=BreakdownToggle}" Value="False">
-                      <Setter Property="Opacity" Value="0.46"/>
+                    <DataTrigger Binding="{Binding Breakdown.Enabled}" Value="False">
+                      <Setter Property="Opacity" Value="0.82"/>
                     </DataTrigger>
                   </Style.Triggers>
                 </Style>
-              </UniformGrid.Style>
-              <TextBlock FontSize="12" Foreground="{StaticResource OverlayMutedBrush}">Entry  <Run Text="−0.032" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource GainBrush}"/></TextBlock>
-              <TextBlock FontSize="12" Foreground="{StaticResource OverlayMutedBrush}">Mid  <Run Text="0.000" FontSize="15" FontWeight="SemiBold" Foreground="White"/></TextBlock>
-              <TextBlock FontSize="12" Foreground="{StaticResource OverlayMutedBrush}">Exit  <Run Text="+0.271 s" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource LossBrush}"/></TextBlock>
-            </UniformGrid>
+              </StackPanel.Style>
+            </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>
     </ScrollViewer>
 
-    <StackPanel Grid.Row="2" Margin="0,4,3,0">
-        <Border BorderBrush="{StaticResource OverlayRuleBrush}" BorderThickness="0,1,0,0" Padding="0,9,0,7">
+    <StackPanel Grid.Row="2" Margin="0,9,3,0">
+        <Border BorderBrush="{StaticResource OverlayRuleBrush}" BorderThickness="0,1,0,0" Padding="0,6,0,10">
           <StackPanel>
           <DockPanel>
-            <CheckBox x:Name="KeepSummary" DockPanel.Dock="Right" Style="{StaticResource ModuleToggle}"
+            <CheckBox Margin="0,0,-6,0" x:Name="KeepSummary" DockPanel.Dock="Right" Style="{StaticResource HomeSwitch}"
                       VerticalAlignment="Center" Click="ChangeSummary" AutomationProperties.Name="Background analysis and saved summary"
                       ToolTip="Analyze without overlays and keep the last summary on this PC."/>
-            <Button x:Name="ReviewButton" DockPanel.Dock="Right" Content="Review" ToolTipService.ShowOnDisabled="True"
-                    Margin="4,0,8,0" Padding="10,5" VerticalAlignment="Center" Click="ReviewSession"/>
-            <Button x:Name="OpenRecording" DockPanel.Dock="Right" Content="Open .ibt" Padding="8,5" VerticalAlignment="Center"
-                    Click="OpenRecordingClick" ToolTipService.ShowOnDisabled="True" ToolTip="Load a reference, then review a saved iRacing recording offline."/>
             <StackPanel VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal">
-                <TextBlock Text="Session Summary" Style="{StaticResource SectionLabel}"/>
+                <TextBlock Text="Save session summary" Style="{StaticResource SectionLabel}" FontSize="15"/>
                 <Button x:Name="SummaryHelp" Content="?" Width="20" Height="20" Padding="0" Margin="7,0,0,0"
                         AutomationProperties.Name="How Session Summary works" Click="ShowSummaryHelp"
                         ToolTip="How Session Summary works"/>
@@ -330,12 +326,37 @@
               </StackPanel>
             </StackPanel>
           </DockPanel>
-          <TextBlock Text="{Binding View.SummaryStatus}" Style="{StaticResource MutedText}" FontSize="12"/>
+          <DockPanel Margin="0,4,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
+              <Button x:Name="OpenRecording" Content="Open .ibt" Padding="11,6" Margin="0,0,7,0" Click="OpenRecordingClick"
+                      Style="{StaticResource OptionButton}" Background="#1A2330" ToolTipService.ShowOnDisabled="True"/>
+              <Button x:Name="ReviewButton" Content="Review" ToolTipService.ShowOnDisabled="True"
+                      Style="{StaticResource OptionButton}" Background="#283548" Padding="11,6" Click="ReviewSession"/>
+            </StackPanel>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="ReportTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                         ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+              <TextBlock x:Name="ReportDetails" Style="{StaticResource Subtitle}" FontSize="12.5"/>
+            </StackPanel>
+          </DockPanel>
+          <TextBlock x:Name="SummaryActivity" Visibility="Collapsed" Text="{Binding View.SummaryStatus}" Style="{StaticResource Subtitle}" FontSize="12"/>
           <TextBlock x:Name="SummaryNotice" Visibility="Collapsed" Foreground="{StaticResource NoticeBrush}" FontSize="12"/>
           </StackPanel>
         </Border>
-      <TextBlock Text="{Binding View.CoachingStatus}" Style="{StaticResource MutedText}" Margin="0,0,0,7"/>
-      <Button Style="{StaticResource PrimaryButton}" Content="{Binding View.ActionLabel}"
+      <TextBlock x:Name="WidgetNotice" Foreground="{StaticResource NoticeBrush}" Visibility="Collapsed"
+                 Text="Could not save your widget selection."/>
+      <TextBlock Text="{Binding View.OverlayNotice}" Margin="0,0,0,6">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Subtitle}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding View.OverlayNotice}" Value="{x:Null}">
+                <Setter Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+      <Button Style="{StaticResource PrimaryButton}" Content="{Binding View.ActionCaption}" ToolTip="{Binding View.CoachingStatus}" ToolTipService.ShowOnDisabled="True"
               IsEnabled="{Binding View.CanToggle}" Click="OnToggle" AutomationProperties.AutomationId="ToggleOverlay"/>
     </StackPanel>
   </Grid>

@@ -23,6 +23,9 @@ internal static class LiveTests
         ("Replay and invalid SDK metadata cannot rearm a live zone", IgnoreUntrustedSession),
         ("A read interruption drops partial measurements and retains duplicate protection", ReadInterruption),
         ("Partial initial laps and consecutive laps each publish once", Consecutive),
+        ("Live reuses a snapshot of the reference and rescales when track length changes", ReferenceSnapshot),
+        ("Changing the SDK length invalidates cached brake grouping", GroupingScale),
+        ("Quiet frames and lap boundaries avoid rebuilding reference data", AllocationGuard),
         ("Out-lap coaching starts after pit exit and withholds feedback for unseen zones", OutLap),
         ("Crash recovery discards interrupted braking and resumes during the same lap", CrashRecovery),
         ("Active Reset publishes each repeated zone once and drops pending braking", ActiveReset),
@@ -30,6 +33,13 @@ internal static class LiveTests
         ("Short practice run-up still requires full window coverage", ShortReset),
         ("Confirmed save point survives a later SDK gap without bridging the gap", ResetAfterGap),
         ("Unconfirmed practice jumps keep duplicate protection", RejectedReset),
+        ("Unknown SDK identifiers cannot impersonate a solo practice reset", UnknownPractice),
+        ("The inclusive 100 m Active Reset boundary still requires confirmation", ResetDistanceBoundary),
+        ("A tick-rate change interrupts measurement without starting a new run", RateChange),
+        ("Live position and clock checks accept exactly the documented maximum step", ExactStep),
+        ("The 5 cm crawl limit includes its endpoint without admitting more", ExactRetreat),
+        ("A sample at 100% followed by zero measures the finish only once", ExactFinish),
+        ("A stored finish uses the interpolated time and physical lap despite counter skew", InterpolatedFinish),
         ("Only live garage entry starts a new run when the lap number repeats", GarageRestart),
         ("Lap counter can advance around the start/finish tick", LapCounter),
         ("Incompatible or unknown layouts block live coaching", LayoutMismatch),
@@ -439,6 +449,70 @@ internal static class LiveTests
         Require(valid.Select(item => item.Result.ReferenceId).All(id => id == "R01"));
     }
 
+    private static void ReferenceSnapshot()
+    {
+        var reference = Enumerable.Range(0, 1000)
+            .Select(i => new Sample(i / 1000d, i is >= 300 and < 330 ? .5 : 0)).ToArray();
+        var coach = new LiveCoaching(new Lap(reference, 1d / 60), Track);
+        var results = new List<LiveFeedback>();
+        void Sweep(int length)
+        {
+            var session = Session with { TrackLengthMetres = length };
+            for (int i = 100; i <= 450; i++)
+            {
+                var sample = new Sample(i / 1000d, i is >= 310 and < 340 ? .5 : 0);
+                var frame = new LiveFrame(i, 60, i / 60d, 0, 1, sample, 60, true, false, false, 4, false);
+                results.AddRange(coach.Add(session, frame).Feedback);
+            }
+        }
+        Sweep(1000);
+        coach.Disconnect();
+        // After construction, later driver segments must never reread caller-owned samples.
+        for (int i = 300; i < 330; i++) reference[i] = reference[i] with { Brake = 0 };
+        Sweep(1000);
+        coach.Disconnect();
+        Sweep(2000);
+        Require(results.Count == 3 && results.All(f => f.Result is { Kind: MatchKind.Late, Pressure.ReferencePeak: .5 }));
+        Require(results.Select(f => Math.Round(f.Result.DeltaMetres!.Value, 6)).SequenceEqual([10, 10, 20]));
+    }
+
+    private static void GroupingScale()
+    {
+        // The same release gap is about 10 m on the first layout scale and
+        // 20 m on the second. Only the former qualifies as one reference zone.
+        var drive = new Drive(i => i is >= 300 and < 330 ? .6 : i is >= 340 and < 350 ? .2 : 0);
+        var pedal = BrakeAt(300, 330);
+        drive.Sweep(100, 520, pedal);
+        var first = drive.Feedback.Single().Result;
+        Require(first.Kind == MatchKind.OnTarget && first.Trace!.Reference.Any(p => p.Brake == .2));
+        drive.Session = drive.Session with { TrackLengthMetres = 2000 };
+        drive.Sweep(100, 520, pedal);
+        Require(drive.Feedback.Count == 4 && drive.Feedback.Skip(1).All(f => f.Result.Kind == MatchKind.Ambiguous));
+        drive.Session = drive.Session with { TrackLengthMetres = 1000 };
+        drive.Sweep(100, 520, pedal);
+        Require(drive.Feedback.Count == 5 && drive.Feedback[^1].Result.Kind == MatchKind.OnTarget);
+    }
+
+    private static void AllocationGuard()
+    {
+        var pedal = BrakeAt(300, 330);
+        var drive = new Drive(pedal);
+        drive.Sweep(990, 2640, pedal);
+        // The driver buffers have already grown to 1,024 slots. Measure a
+        // straight without resizing, then the first tick of a new lap.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        drive.Sweep(2641, 2768, pedal);
+        long straight = GC.GetAllocatedBytesForCurrentThread() - before;
+        drive.Sweep(2769, 2999, pedal);
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var finish = drive.Step(3000, 0);
+        long crossing = GC.GetAllocatedBytesForCurrentThread() - before;
+        Require(finish.CompletedLap?.Number == 2 && drive.Feedback.Count == 2);
+        // Broad ceilings below one copied 1,000-row reference. Avoid a
+        // machine-dependent stopwatch assertion or exact runtime byte counts.
+        Require(straight < 64 * 1024 && crossing < 64 * 1024);
+    }
+
     private static void OutLap()
     {
         double Reference(int i) => BrakeAt(100, 125)(i) + BrakeAt(400, 430)(i);
@@ -549,6 +623,97 @@ internal static class LiveTests
                 Require(jump.State == LiveState.ContinuityLost);
             drive.Sweep(1151, 1450, BrakeAt(300, 330));
             Require(drive.Feedback.Count == 1);
+        }
+    }
+
+    private static void UnknownPractice()
+    {
+        foreach (string identifiers in new[] { "", " SessionID: 0\n SubSessionID: unknown\n",
+            " SessionID: 0\n SessionID: 99\n SubSessionID: 0\n" })
+        {
+            var session = SessionMetadata.Parse("WeekendInfo:\n TrackDisplayName: Suzuka International Racing Course\n" +
+                " TrackConfigName: Grand Prix\n TrackLength: 1 km\n" + identifiers);
+            var drive = new Drive(BrakeAt(300, 330)) { Session = session };
+            drive.Sweep(1100, 1450, BrakeAt(300, 330));
+            Require(drive.Feedback.Count == 1);
+            Require(drive.Step(1150, 0).State == LiveState.ContinuityLost);
+            drive.Sweep(1151, 1450, BrakeAt(300, 330));
+            Require(drive.Feedback.Count == 1);
+        }
+    }
+
+    private static void ResetDistanceBoundary()
+    {
+        var drive = Practice();
+        drive.Sweep(1451, 1470, _ => 0);
+        Require(drive.Step(1370, 0).State == LiveState.WaitingForStart);
+        Require(drive.Step(1371, 0).PublicationDiagnostics.Single().Contains("Active Reset"));
+        drive.Sweep(1372, 1470, _ => 0);
+        Require(drive.Step(1371, 0).State == LiveState.ContinuityLost);
+    }
+
+    private static void RateChange()
+    {
+        var brake = BrakeAt(300, 330);
+        var drive = new Drive(brake);
+        drive.Sweep(1200, 1450, brake);
+        Require(drive.Feedback.Count == 1);
+        var changed = drive.Last with { Tick = ++drive.Tick, TickRate = 120 };
+        Require(drive.Coach.Add(drive.Session, changed).State == LiveState.WaitingForStart);
+        Require(drive.Coach.BufferedSamples == 0);
+        drive.Sweep(1200, 1450, brake);
+        Require(drive.Feedback.Count == 1);
+        drive.SessionNumber++;
+        drive.Sweep(1200, 1450, brake);
+        Require(drive.Feedback.Count == 2);
+    }
+
+    private static void ExactStep()
+    {
+        var drive = new Drive(_ => 0);
+        drive.Step(1203, 0);
+        drive.Step(1204, 0);
+        var previous = drive.Last;
+        Require(drive.Step(1209, 0).State == LiveState.Coaching);
+        Require(LiveCoaching.CanBridgeClockStep(previous.Pedals, drive.Last.Pedals, 1d / 60, 1d / 60));
+        Require(drive.Step(1215, 0).Continuity?.Check == "PositionStep");
+    }
+
+    private static void ExactRetreat()
+    {
+        var drive = new Drive(_ => 0);
+        drive.Step(1199, 0, speed: .4);
+        drive.Step(1200, 0, speed: .4);
+        var limit = CrawlFrame(drive.Last, .19995);
+        Require(drive.Coach.Add(drive.Session, limit).Adjustment?.Check == "LapFraction");
+        Require(drive.Coach.Add(drive.Session, CrawlFrame(limit, .199949)).State == LiveState.ContinuityLost);
+    }
+
+    private static void ExactFinish()
+    {
+        var drive = new Drive(_ => 0);
+        drive.Sweep(990, 1999, _ => 0);
+        var finish = CrawlFrame(drive.Last, 1);
+        Require(drive.Coach.Add(drive.Session, finish).CompletedLap == null);
+        var wrap = CrawlFrame(finish, 0) with { Lap = 2 };
+        var lap = drive.Coach.Add(drive.Session, wrap).CompletedLap;
+        Require(lap != null && Math.Abs(lap.Seconds - 1000d / 60) < 1e-9);
+        Require(lap!.FinishSessionTime == finish.SessionTime);
+        Require(lap.Number == 1);
+    }
+
+    private static void InterpolatedFinish()
+    {
+        foreach (int lag in new[] { -1, 1 })
+        {
+            var drive = new Drive(_ => 0);
+            drive.Sweep(990, 1998, _ => 0);
+            drive.Step(1999, 0, lap: lag < 0 ? 2 : 1);
+            var before = drive.Last;
+            var after = CrawlFrame(before, .001) with { Lap = lag < 0 ? 2 : 1 };
+            var result = drive.Coach.Add(drive.Session, after);
+            Require(result.CompletedLap is { Number: 1, FinishSessionTime: double time } &&
+                Math.Abs(time - (before.SessionTime + after.SessionTime) / 2) < 1e-9);
         }
     }
 

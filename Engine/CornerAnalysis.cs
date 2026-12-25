@@ -27,6 +27,7 @@ public sealed class CornerAnalysis
     private readonly double length;
     private int next;
     private Point? previous;
+    internal double LengthMetres => length;
     public IReadOnlyList<CornerWindow> Windows => sections.Select(s => s.Window).ToArray();
 
     public CornerAnalysis(Lap lap, double lengthMetres)
@@ -61,7 +62,7 @@ public sealed class CornerAnalysis
             if (sign != direction)
             {
                 if (direction != 0 && start > 0 && i < points.Count && peak >= .14 &&
-                    Math.Abs(angles[i] - angles[start]) >= .32 && points[i].X - points[start].X >= 18)
+                    Math.Abs(angles[i] - angles[start]) >= .32 && points[i].X - points[start].X >= 18 - MeasurementPrecision.Metres)
                     turns.Add((points[start].X, points[i].X));
                 start = i;
                 direction = sign;
@@ -76,7 +77,9 @@ public sealed class CornerAnalysis
             var (a, b) = turns[i];
             double entry = Math.Max(a - 20, i == 0 ? points[0].X : (turns[i - 1].End + a) / 2);
             double exit = Math.Min(b + 30, i + 1 == turns.Count ? points[^1].X : (b + turns[i + 1].Start) / 2);
-            while (cursor + 1 < points.Count && points[cursor + 1].X < entry) cursor++;
+            // An exact entry needs no earlier sample. Keep the first arrival at
+            // that position if the car paused there.
+            while (cursor + 1 < points.Count && points[cursor].X < entry && points[cursor + 1].X <= entry) cursor++;
             int end = cursor;
             while (end < points.Count && points[end].X < exit) end++;
             if (end >= points.Count || exit <= entry) continue;
@@ -103,37 +106,42 @@ public sealed class CornerAnalysis
             return null;
         }
         var point = new Point(fraction * length, speedMps, throttle, steeringRadians, sessionTime);
-        var last = previous;
-        previous = point;
-        if (last is not Point p) return null;
-        if (point.X < p.X) { previous = p; return null; }
-        // Never interpolate across missing track coverage. Start searching for
-        // the next complete section from this new anchor on the following tick.
-        if (point.X - p.X > MaxGap)
+        if (previous is not Point p) { previous = point; return null; }
+        // Never interpolate across missing track coverage or a reversal.
+        double step = point.X - p.X;
+        if (step > MaxGap || step < -(LapDetection.PositionNoise + MeasurementPrecision.Fraction) * length)
         {
             observed.Clear();
+            previous = point;
             return null;
         }
+        // Match the detector's high-water position for accepted sensor noise.
+        // Dropping the whole tick could hide a speed minimum or a missing input.
+        if (step < 0) point = point with { X = p.X };
+        previous = point;
         if (observed.Count == 0)
             while (next < sections.Count && p.X > sections[next].Window.EntryMetres) next++;
         if (next >= sections.Count || point.X < sections[next].Window.EntryMetres) return null;
-        if (observed.Count == 0) observed.Add(p);
-        observed.Add(point);
+        void Observe(CornerWindow window)
+        {
+            // Only include a sample before the entry if interpolation needs it.
+            if (observed.Count == 0 && (point.X > window.EntryMetres || p.X == window.EntryMetres))
+                observed.Add(p);
+            observed.Add(point);
+        }
         var section = sections[next];
+        Observe(section.Window);
         if (point.X < section.Window.ExitMetres) return null;
         var result = Compare(section, observed);
         observed.Clear();
         next++;
         // Adjacent sections can share an interpolated boundary.
         if (next < sections.Count && point.X >= sections[next].Window.EntryMetres)
-        {
-            observed.Add(p);
-            observed.Add(point);
-        }
+            Observe(sections[next].Window);
         return result;
     }
 
-    private const double MaxGap = 5;
+    private const double MaxGap = 5 + MeasurementPrecision.Metres;
     private static bool HasGap(Point[] points)
     {
         for (int i = 1; i < points.Length; i++)
@@ -143,9 +151,13 @@ public sealed class CornerAnalysis
 
     private static Point At(IReadOnlyList<Point> points, double x, ref int index)
     {
-        while (index + 1 < points.Count - 1 && points[index + 1].X < x) index++;
+        while (index + 1 < points.Count - 1 && points[index + 1].X < x - MeasurementPrecision.Metres) index++;
         var a = points[index];
         var b = points[index + 1];
+        // Reconstructing an exact sample as a + (b - a) can round a pedal
+        // reading below its threshold and split an otherwise sustained pickup.
+        if (Math.Abs(a.X - x) <= MeasurementPrecision.Metres) return a;
+        if (Math.Abs(b.X - x) <= MeasurementPrecision.Metres) return b;
         double t = b.X == a.X ? 0 : (x - a.X) / (b.X - a.X);
         return new(x, a.V + (b.V - a.V) * t, a.Gas + (b.Gas - a.Gas) * t,
             a.Wheel + (b.Wheel - a.Wheel) * t, a.Time + (b.Time - a.Time) * t);

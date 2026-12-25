@@ -16,10 +16,14 @@ internal static class BrakeZones
             var a = first.Event;
             var b = tap.Event;
             double gap = (b.StartFraction - a.EndFraction) * length;
-            if (gap is < 0 or > 16 || a.EndFraction < a.StartFraction || b.EndFraction < b.StartFraction ||
-                tap.OnsetIndex <= first.ReleaseIndex || source.TimeAt(tap.OnsetIndex) - source.TimeAt(first.ReleaseIndex) > .50 ||
-                b.DurationSeconds > .50 || b.DurationSeconds >= a.DurationSeconds ||
-                b.PeakBrake > .5 * a.PeakBrake || (b.StartFraction - a.StartFraction) * length > window)
+            const double halfSecond = .50 + MeasurementPrecision.Seconds;
+            if (gap < 0 || gap > 16 + MeasurementPrecision.Metres ||
+                a.EndFraction < a.StartFraction || b.EndFraction < b.StartFraction ||
+                tap.OnsetIndex <= first.ReleaseIndex ||
+                source.TimeAt(tap.OnsetIndex) - source.TimeAt(first.ReleaseIndex) > halfSecond ||
+                b.DurationSeconds > halfSecond || b.DurationSeconds + MeasurementPrecision.Seconds >= a.DurationSeconds ||
+                b.PeakBrake > .5 * a.PeakBrake ||
+                (b.StartFraction - a.StartFraction) * length > window + MeasurementPrecision.Metres)
                 continue;
 
             // Both driver onsets must be inside the same unique reference window.
@@ -52,8 +56,8 @@ internal static class BrakeZones
             int result = -1;
             for (int j = 0; j < reference!.Count; j++)
             {
-                double delta = item.StartFraction - reference[j].StartFraction;
-                if (Math.Abs(delta - Math.Round(delta)) * length > window) continue;
+                double delta = BrakingComparer.CircularDelta(reference[j].StartFraction, item.StartFraction, length);
+                if (Math.Abs(delta) > window + MeasurementPrecision.Metres) continue;
                 if (result >= 0) return -1;
                 result = j;
             }

@@ -24,7 +24,7 @@ public sealed class StreamingComparison
     private readonly DetectionResult reference;
     private readonly Sample[] referenceSamples;
     private readonly IReadOnlyList<BrakeTracePoint>[] referenceTraces;
-    private readonly int[] referenceNumbers;
+    private readonly string[] referenceIds;
     private readonly double lengthMetres;
     private readonly double samplePeriod;
     private readonly bool observedLap;
@@ -33,29 +33,34 @@ public sealed class StreamingComparison
     private readonly HashSet<string> emitted = [];
     private LapDetection driver;
     private bool ended;
+    private Candidates? candidates;
+    private double nextWindow = double.PositiveInfinity;
+    private double nextEvidence = double.PositiveInfinity;
+
+    // Closed applications and the eligible start of coverage determine the
+    // candidate graph. Pending input only changes when a decision can be made.
+    private sealed record Candidates(int ClosedCount, double Floor, LapDetection.TimedEvent[] Timed,
+        BrakingEvent[] Events, List<BrakingComparer.Pairing> Pairs);
 
     public StreamingComparison(Lap referenceLap, Layout referenceLayout, Layout driverLayout, double lengthMetres,
         double samplePeriodSeconds, DetectionSettings? detection = null, MatchingSettings? matching = null)
-        : this(referenceLap, referenceLayout, driverLayout, lengthMetres, samplePeriodSeconds, detection, matching, false)
+        : this(new BrakingReference(referenceLap, detection ?? new()), referenceLayout, driverLayout,
+            lengthMetres, samplePeriodSeconds, matching ?? new(), observedLap: false)
     {
     }
 
-    internal StreamingComparison(Lap referenceLap, Layout referenceLayout, Layout driverLayout, double lengthMetres,
-        double samplePeriodSeconds, DetectionSettings? detection, MatchingSettings? matching, bool observedLap)
+    internal StreamingComparison(BrakingReference source, Layout referenceLayout, Layout driverLayout,
+        double lengthMetres, double samplePeriodSeconds, MatchingSettings matching, bool observedLap)
     {
         this.observedLap = observedLap;
-        this.detection = detection ?? new();
-        this.matching = matching ?? new();
-        BrakingComparer.Validate(referenceLayout, driverLayout, lengthMetres, this.matching);
-        var detector = BrakingDetector.Scan(referenceLap, this.detection);
-        reference = detector.Complete();
-        var raw = detector.Accepted(complete: true);
-        var zones = observedLap ? BrakeZones.Group(detector, raw, lengthMetres, this.matching.WindowMetres) : raw;
-        referenceNumbers = zones.Select(zone => Array.FindIndex(raw, e => e.OnsetIndex == zone.OnsetIndex) + 1).ToArray();
-        if (zones.Length != raw.Length)
-            reference = reference with { Accepted = zones.Select(z => z.Event).ToArray() };
-        referenceTraces = zones.Select(detector.Trace).ToArray();
-        referenceSamples = referenceLap.Samples.OrderBy(sample => sample.LapFraction).ToArray();
+        detection = source.Detection;
+        this.matching = matching;
+        BrakingComparer.Validate(referenceLayout, driverLayout, lengthMetres, matching);
+        var zones = source.ForTrack(lengthMetres, observedLap ? matching.WindowMetres : null);
+        reference = zones.Result;
+        referenceIds = zones.Ids;
+        referenceTraces = zones.Traces;
+        referenceSamples = source.Evidence;
         this.lengthMetres = lengthMetres;
         samplePeriod = samplePeriodSeconds;
         driver = new LapDetection(samplePeriod, this.detection, observedLap);
@@ -72,16 +77,43 @@ public sealed class StreamingComparison
     internal IReadOnlyList<FeedbackEvent> Add(Sample sample, double? seconds, bool allowOnset, bool publish = true)
     {
         RequireActive();
-        driver.Add(sample, seconds, allowOnset);
+        try
+        {
+            driver.Add(sample, seconds, allowOnset);
+        }
+        catch (InvalidDataException)
+        {
+            // A rejected row breaks coverage even if the preceding rows span
+            // nearly a full lap. Complete must not bridge the gap as a CSV seam.
+            Interrupt();
+            throw;
+        }
         if (!publish || driver.ResolvedThrough <= driver.StableFloor)
             return [];
 
-        var timed = DriverEvents(false);
-        var events = timed.Select(item => item.Event).ToArray();
-        var pairings = BrakingComparer.Match(reference.Accepted, events, lengthMetres, matching.WindowMetres);
-        if (observedLap)
+        if (candidates == null || candidates.ClosedCount != driver.ClosedCount || candidates.Floor != driver.StableFloor)
+        {
+            var closed = DriverEvents(false);
+            var accepted = closed.Select(item => item.Event).ToArray();
+            candidates = new(driver.ClosedCount, driver.StableFloor, closed, accepted,
+                BrakingComparer.Match(reference.Accepted, accepted, lengthMetres, matching.WindowMetres));
+        }
+        else if (nextWindow >= ResolvedPosition && (double.IsPositiveInfinity(nextEvidence) || nextEvidence >= EvidencePosition))
+        {
+            return [];
+        }
+
+        nextWindow = nextEvidence = double.PositiveInfinity;
+        var timed = candidates.Timed;
+        var pairings = candidates.Pairs;
+        if (observedLap && pairings.Count > reference.Accepted.Count)
+        {
+            // Adjacent resolution can temporarily hold or replace pairs.
+            // Keep the original candidates intact for the next decision.
+            pairings = new(pairings);
             ResolveAdjacentZones(pairings, timed);
-        var results = new List<FeedbackEvent>();
+        }
+        List<FeedbackEvent>? results = null;
         Sample[]? sortedDriver = null;
         foreach (var pairing in pairings)
         {
@@ -94,11 +126,13 @@ public sealed class StreamingComparison
             // Only a reference event without a candidate needs the driver's raw pedal evidence.
             if (pairing.ReferenceIndex.HasValue && pairing.Candidates.Count == 0)
                 sortedDriver ??= driver.EvidenceSamples.OrderBy(sample => sample.LapFraction).ToArray();
-            var classified = BrakingComparer.Classify(pairing, reference.Accepted, events, referenceSamples,
+            var classified = BrakingComparer.Classify(pairing, reference.Accepted, candidates.Events, referenceSamples,
                 sortedDriver ?? [], lengthMetres, matching);
-            Publish(classified, timed, results, pairing.Ordered);
+            Publish(classified, timed, results ??= [], pairing.Ordered);
         }
-        return results;
+        // Publishing can release a held neighbour on the following frame.
+        if (observedLap && results is { Count: > 0 }) nextWindow = double.NegativeInfinity;
+        return results is null ? [] : results;
     }
 
     // Match returns references first, then all unpaired drivers. Only resolve
@@ -143,7 +177,8 @@ public sealed class StreamingComparison
             double Delta(int r, int d) =>
                 (timed[d].Event.StartFraction - reference.Accepted[r].StartFraction) * lengthMetres;
             double earlier = Delta(i, first), later = Delta(i + 1, last);
-            if (Math.Abs(earlier) > matching.WindowMetres || Math.Abs(later) > matching.WindowMetres) continue;
+            if (Math.Max(Math.Abs(earlier), Math.Abs(later)) > matching.WindowMetres + MeasurementPrecision.Metres)
+                continue;
             pairs[i] = new(i, first, earlier, [first]) { Ordered = true };
             pairs[i + 1] = new(i + 1, last, later, [last]) { Ordered = true };
             held.Add(drivers[first]);
@@ -160,6 +195,7 @@ public sealed class StreamingComparison
         HashSet<BrakingComparer.Pairing> held)
     {
         const double limit = 120;
+        const double inclusiveLimit = limit + MeasurementPrecision.Metres;
         double left = reference.Accepted[i].StartFraction;
         double right = reference.Accepted[i + 1].StartFraction;
         if ((right - left) * lengthMetres >= 2 * matching.WindowMetres ||
@@ -169,12 +205,12 @@ public sealed class StreamingComparison
 
         var a = pairs[i];
         var b = pairs[i + 1];
-        bool closed = right + limit / lengthMetres < driver.ResolvedThrough - LapDetection.PositionNoise;
+        bool closed = WindowClosed(right + limit / lengthMetres);
         int first = -1, last = -1;
         for (int d = 0; d < timed.Length; d++)
         {
             double position = timed[d].Event.StartFraction;
-            if ((left - position) * lengthMetres > limit || (position - right) * lengthMetres > limit) continue;
+            if ((left - position) * lengthMetres > inclusiveLimit || (position - right) * lengthMetres > inclusiveLimit) continue;
             if (first < 0) first = d;
             last = d;
             // The early press may close before the shared candidate exists.
@@ -201,15 +237,18 @@ public sealed class StreamingComparison
         double earlier = (x - left) * lengthMetres, later = (y - right) * lengthMetres;
         // Both outer links must be isolated. The ordinary match must also
         // favour its assigned reference over the other one.
-        if (Math.Abs(earlier) > limit || Math.Abs(later) > limit ||
-            (shared == last ? (right - x) * lengthMetres <= limit || Math.Abs(y - right) >= Math.Abs(y - left)
-                            : (y - left) * lengthMetres <= limit || Math.Abs(x - left) >= Math.Abs(x - right)))
+        if (Math.Abs(earlier) > inclusiveLimit || Math.Abs(later) > inclusiveLimit ||
+            (shared == last ? (right - x) * lengthMetres <= inclusiveLimit ||
+                               Math.Abs(y - right) + MeasurementPrecision.Fraction >= Math.Abs(y - left)
+                            : (y - left) * lengthMetres <= inclusiveLimit ||
+                               Math.Abs(x - left) + MeasurementPrecision.Fraction >= Math.Abs(x - right)))
             return false;
         for (int r = 0; r < reference.Accepted.Count; r++)
         {
             if (r == i || r == i + 1) continue;
             double other = reference.Accepted[r].StartFraction;
-            if (Math.Min(Math.Abs(other - x), Math.Abs(other - y)) * lengthMetres <= limit) return false;
+            if (Math.Abs(BrakingComparer.CircularDelta(other, x, lengthMetres)) <= inclusiveLimit ||
+                Math.Abs(BrakingComparer.CircularDelta(other, y, lengthMetres)) <= inclusiveLimit) return false;
         }
         pairs[i] = new(i, first, earlier, [first]) { Ordered = true };
         pairs[i + 1] = new(i + 1, last, later, [last]) { Ordered = true };
@@ -223,7 +262,7 @@ public sealed class StreamingComparison
         RequireActive();
         ended = true;
         var completed = driver.Complete();
-        FinalComparison = BrakingComparer.CompareDetected(reference, completed, referenceSamples, driver.Samples,
+        FinalComparison = BrakingComparer.CompareDetected(reference, completed, referenceSamples, driver.EvidenceSamples,
             lengthMetres, matching);
         var events = driver.Accepted(complete: true);
         var results = new List<FeedbackEvent>();
@@ -282,6 +321,8 @@ public sealed class StreamingComparison
     public void Reset()
     {
         driver = new LapDetection(samplePeriod, detection, observedLap);
+        candidates = null;
+        nextWindow = nextEvidence = double.PositiveInfinity;
         emitted.Clear();
         LatestFeedback = null;
         FinalComparison = null;
@@ -294,6 +335,19 @@ public sealed class StreamingComparison
             throw new InvalidOperationException("The stream has ended. Reset before adding samples or completing another lap.");
     }
 
+    // A pending brake can hold the resolved position at its onset even as
+    // measured pedal coverage advances. Keep the two deadlines independent.
+    private double ResolvedPosition => driver.ResolvedThrough - LapDetection.PositionNoise;
+    private double EvidencePosition => (observedLap ? driver.LastInLapPosition
+        : Math.Min(driver.Position, driver.Origin + 1)) - LapDetection.PositionNoise;
+
+    private bool WindowClosed(double end)
+    {
+        if (end < ResolvedPosition) return true;
+        nextWindow = Math.Min(nextWindow, end);
+        return false;
+    }
+
     private bool Ready(BrakingComparer.Pairing pairing)
     {
         if (pairing.ReferenceIndex is int index)
@@ -302,13 +356,15 @@ public sealed class StreamingComparison
             double window = matching.WindowMetres / lengthMetres;
             double first = (observedLap ? observed.StartFraction : ToStreamPosition(observed.StartFraction)) - window;
             double last = first + 2 * window;
-            if (first <= driver.StableFloor + LapDetection.PositionNoise ||
-                last >= driver.ResolvedThrough - LapDetection.PositionNoise)
+            if (first <= driver.StableFloor + LapDetection.PositionNoise || !WindowClosed(last))
                 return false;
 
             // A candidate-free reference event needs coverage through the end of its padded span.
-            return pairing.Candidates.Count > 0 ||
-                last + observed.SpanFraction < (observedLap ? driver.LastInLapPosition : Math.Min(driver.Position, driver.Origin + 1)) - LapDetection.PositionNoise;
+            if (pairing.Candidates.Count > 0) return true;
+            double end = last + observed.SpanFraction;
+            if (end < EvidencePosition) return true;
+            nextEvidence = Math.Min(nextEvidence, end);
+            return false;
         }
 
         // A driver-only result is safe once every reference to which it could pair has
@@ -318,8 +374,7 @@ public sealed class StreamingComparison
             double window = matching.WindowMetres / lengthMetres;
             double fraction = reference.Accepted[index].StartFraction;
             double onset = observedLap ? fraction : ToStreamPosition(fraction);
-            return onset - window > driver.StableFloor + LapDetection.PositionNoise &&
-                onset + window < driver.ResolvedThrough - LapDetection.PositionNoise;
+            return onset - window > driver.StableFloor + LapDetection.PositionNoise && WindowClosed(onset + window);
         });
     }
 
@@ -374,7 +429,7 @@ public sealed class StreamingComparison
     private string Key(int? reference, int? driver, LapDetection.TimedEvent[] events) =>
         reference is int i ? ReferenceId(i) : DriverId(events[driver!.Value]);
 
-    private string ReferenceId(int index) => FormattableString.Invariant($"R{referenceNumbers[index]:00}");
+    private string ReferenceId(int index) => referenceIds[index];
 
     private static string DriverId(LapDetection.TimedEvent item) =>
         "D" + Math.Ceiling(item.OnsetIndex).ToString("F0", CultureInfo.InvariantCulture);

@@ -3,7 +3,10 @@ using AlmostCoach.Iracing;
 namespace AlmostCoach.Desktop.Model;
 
 public readonly record struct LinePoint(double X, double Y, double Brake, double? Gas);
-public sealed record LinePass(int Lap, double? LapTime, LinePoint[] Points, double?[] Events);
+public sealed record LinePass(int Lap, double? LapTime, LinePoint[] Points, double?[] Events)
+{
+    public CornerTiming? Timing { get; init; }
+}
 
 public sealed class DrivingLine
 {
@@ -13,7 +16,9 @@ public sealed class DrivingLine
     public LinePass? Typical { get; }
     public LinePoint[] Band { get; } = [];
     public int BestIndex { get; }
+    public int BestSectionIndex { get; }
     private const int Intervals = 240;
+    private const double DistanceRoundoff = 1e-9; // metres, after scaling lap fractions
 
     private static double Quantile(double[] sorted, double q)
     {
@@ -28,6 +33,7 @@ public sealed class DrivingLine
         Reference = reference;
         Passes = passes;
         BestIndex = Array.IndexOf(passes, passes.Where(p => p.LapTime != null).MinBy(p => p.LapTime));
+        BestSectionIndex = Array.IndexOf(passes, passes.Where(p => p.Timing != null).MinBy(p => p.Timing!.Total));
         if (passes.Length < 3) return;
 
         var median = new LinePoint[Intervals + 1];
@@ -47,10 +53,11 @@ public sealed class DrivingLine
                 double d = Quantile(offsets, q);
                 return centre with { X = centre.X + nx * d, Y = centre.Y + ny * d };
             }
+            var gas = points.Select(p => p.Gas).OfType<double>().Order().ToArray();
             median[i] = At(.5) with
             {
                 Brake = Quantile(points.Select(p => p.Brake).Order().ToArray(), .5),
-                Gas = Quantile(points.Select(p => p.Gas!.Value).Order().ToArray(), .5)
+                Gas = gas.Length == 0 ? null : Quantile(gas, .5)
             };
             Band[i] = At(.1);
             Band[Band.Length - 1 - i] = At(.9);
@@ -99,7 +106,8 @@ public sealed class DrivingLine
         if (data.Length < 2) return null;
         var samples = data.Select(p => new Sample(p.Fraction, Math.Clamp(p.Brake, 0, 1))
         {
-            Latitude = p.Lat, Longitude = p.Lon, Throttle = Math.Clamp(p.Gas, 0, 1)
+            Latitude = p.Lat, Longitude = p.Lon,
+            Throttle = p.Gas is >= -1e-6 and <= 1.000001 ? Math.Clamp(p.Gas, 0, 1) : null
         }).ToArray();
         return SamplePass(section, samples, length, 1d / rate, data[^1].Lap, seconds,
             data.Select(p => p.Time).ToArray());
@@ -127,30 +135,36 @@ public sealed class DrivingLine
         double D(int index) => rows[index].LapFraction * length;
         if (rows.Length < 2 || D(0) > section.Start || D(rows.Length - 1) < section.End ||
             section.End <= section.Start) return null;
+        // The brake detector uses extra rows on either side. Only the samples
+        // bracketing the plotted interval need continuous GPS coverage.
+        int j = 0;
+        while (j + 1 < rows.Length && D(j) < section.Start && D(j + 1) <= section.Start) j++;
         for (int i = 0; i < rows.Length; i++)
         {
+            double gap = i == 0 ? 0 : D(i) - D(i - 1);
+            if (gap < 0 || gap > 5 + DistanceRoundoff) return null;
+            if (i < j || (i > j && D(i - 1) >= section.End)) continue;
             var p = rows[i];
             if (p.Latitude is not (>= -90 and <= 90) || p.Longitude is not (>= -180 and <= 180)) return null;
-            if (i == 0) continue;
+            if (i == j) continue;
             var prev = rows[i - 1];
-            double gap = D(i) - D(i - 1);
             double dx = (p.Longitude.Value - prev.Longitude!.Value) * 111195 * Math.Cos(double.DegreesToRadians(p.Latitude.Value));
             double dy = (p.Latitude.Value - prev.Latitude!.Value) * 111195;
-            if (gap < 0 || gap > 5 || double.Hypot(dx, dy) > 2 * gap + 1) return null;
+            if (double.Hypot(dx, dy) > 2 * gap + 1) return null;
         }
 
         var points = new LinePoint[Intervals + 1];
-        int j = 0;
         for (int i = 0; i <= Intervals; i++)
         {
-            double d = section.Start + (section.End - section.Start) * i / Intervals;
+            double d = i == Intervals ? section.End : section.Start + (section.End - section.Start) * i / Intervals;
             while (j + 2 < rows.Length && D(j + 1) < d) j++;
             var a = rows[j];
             var b = rows[j + 1];
             double t = D(j + 1) > D(j) ? Math.Clamp((d - D(j)) / (D(j + 1) - D(j)), 0, 1) : 0;
             double Mix(double x, double y) => x + (y - x) * t;
+            double? gas = t == 0 ? a.Throttle : t == 1 ? b.Throttle : a.Throttle + (b.Throttle - a.Throttle) * t;
             points[i] = new(Mix(a.Longitude!.Value, b.Longitude!.Value), Mix(a.Latitude!.Value, b.Latitude!.Value),
-                Mix(a.Brake, b.Brake), a.Throttle is double g && b.Throttle is double h ? Mix(g, h) : null);
+                Mix(a.Brake, b.Brake), gas);
         }
 
         var events = new double?[4];
@@ -182,7 +196,7 @@ public sealed class DrivingLine
             if (D(i) >= section.Start && rows[i].Throttle == null)
                 return new(lap, seconds, points, events);
             if (D(i) < section.Start || rows[i].Throttle is not <= .05) start = null;
-            else if (D(i) - (start ??= D(i)) >= 5) anchor = i;
+            else if (D(i) - (start ??= D(i)) >= 5 - DistanceRoundoff) anchor = i;
         }
         if (anchor >= 0)
         {
@@ -190,7 +204,7 @@ public sealed class DrivingLine
             for (int i = first; i < rows.Length && D(i) <= section.End; i++)
             {
                 if (rows[i].Throttle is not >= .10) first = i + 1;
-                else if (D(i) - D(first) >= 10)
+                else if (D(i) - D(first) >= 10 - DistanceRoundoff)
                 {
                     events[2] = D(first);
                     for (int k = first; k < rows.Length && D(k) <= section.End; k++)

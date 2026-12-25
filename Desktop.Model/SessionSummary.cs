@@ -8,6 +8,9 @@ public sealed record SectionLoss(int Section, int Attempts, int Slower, double D
     public double Start { get; init; }
     public double End { get; init; }
     public double? Marker { get; init; }
+    public double? MedianEntry { get; init; }
+    public double? MedianMid { get; init; }
+    public double? MedianExit { get; init; }
 }
 
 public sealed record SessionSummary(DateTimeOffset Ended, string Track, string Car, string Reference,
@@ -41,11 +44,11 @@ public sealed record SessionSummary(DateTimeOffset Ended, string Track, string C
         {
             var times = group.Select(c => c.Timing!).ToArray();
             double median = Median(times.Select(t => t.Total));
-            var phase = new[] {
-                ("Entry", Median(times.Select(t => t.Entry))),
-                ("Mid", Median(times.Select(t => t.Mid))),
-                ("Exit", Median(times.Select(t => t.Exit)))
-            }.MaxBy(p => p.Item2);
+            // Phase medians are independent and need not add up to the median total.
+            double entry = Median(times.Select(t => t.Entry));
+            double mid = Median(times.Select(t => t.Mid));
+            double exit = Median(times.Select(t => t.Exit));
+            var phase = new[] { ("Entry", entry), ("Mid", mid), ("Exit", exit) }.MaxBy(p => p.Item2);
             return new SectionLoss(group.Key, times.Length, times.Count(t => t.Total > 0), median,
                 phase.Item2 > 0 ? phase.Item1 : "—", Math.Max(0, phase.Item2),
                 Median(group.Select(c => c.Driver.ExitKmh - c.Reference.ExitKmh)),
@@ -54,7 +57,8 @@ public sealed record SessionSummary(DateTimeOffset Ended, string Track, string C
                 times.Length < 6 ? null : Median(times.TakeLast(3).Select(t => t.Total)) -
                     Median(times.TakeLast(6).Take(3).Select(t => t.Total)))
             {
-                Start = group.First().Start, End = group.First().End, Marker = group.First().Reference.MinimumMetres
+                Start = group.First().Start, End = group.First().End, Marker = group.First().Reference.MinimumMetres,
+                MedianEntry = entry, MedianMid = mid, MedianExit = exit
             };
         }).OrderByDescending(s => s.Delta).ThenBy(s => s.Section).ToArray();
         return new(ended, track, car, reference, referenceSeconds, laps.Length,
@@ -70,6 +74,7 @@ public sealed record SessionSummary(DateTimeOffset Ended, string Track, string C
 public sealed class SummaryStore(string folder)
 {
     private readonly string path = Path.Combine(folder, "session-summary.json");
+    public bool HasSavedSummary => File.Exists(path);
     private readonly string preference = Path.Combine(folder, "summary-enabled.txt");
     private readonly string unitPath = Path.Combine(folder, "summary-unit.txt");
     public DistanceUnit LoadUnit(DistanceUnit fallback = DistanceUnit.Kilometres)

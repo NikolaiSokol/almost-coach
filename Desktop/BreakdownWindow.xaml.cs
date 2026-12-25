@@ -9,7 +9,7 @@ internal partial class BreakdownWindow : Window
     private readonly Dictionary<BreakdownField, CheckBox> toggles = new();
     private readonly DisplayUnits units;
     private readonly BreakdownView preview = new();
-    private static readonly CornerReview Sample = new(1, 1, 0, 200, new(100, 154), new(105, 151),
+    internal static readonly CornerReview Sample = new(1, 1, 0, 200, new(100, 154), new(105, 151),
         86, 82, 149, 110, null, null, null) { Timing = new(-.032, 0, .271) };
     internal BreakdownField Fields { get; private set; }
 

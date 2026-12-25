@@ -9,9 +9,11 @@ namespace AlmostCoach.Desktop;
 internal sealed class SummaryMap : Canvas
 {
     internal event Action<SectionLoss>? OpenSection;
+    internal Func<SectionLoss, bool>? CanOpen { get; init; }
 
     private void Link(FrameworkElement item, SectionLoss section)
     {
+        if (CanOpen?.Invoke(section) == false) return;
         item.Cursor = System.Windows.Input.Cursors.Hand;
         item.MouseLeftButtonUp += (_, _) => OpenSection?.Invoke(section);
     }
@@ -72,7 +74,7 @@ internal sealed class SummaryMap : Canvas
         Children.Add(item);
     }
 
-    internal void ShowSections(DistanceUnit unit, SummaryMode mode, SectionLoss? active = null)
+    internal void ShowSections(DistanceUnit unit, SummaryMode mode, SectionLoss? active = null, bool compact = false)
     {
         Children.Clear();
         Line(points, muted, 5);
@@ -85,12 +87,14 @@ internal sealed class SummaryMap : Canvas
         var visible = mode == SummaryMode.Focus ? (active == null ? losses : new[] { active }) : summary.Sections;
         foreach (var x in visible)
         {
-            var path = route.Where(p => p.Metres > x.Start && p.Metres < x.End).Select(screen);
+            var path = route.Where(p => p.Metres > x.Start && p.Metres < x.End).Select(screen)
+                .Prepend(At(x.Start)).Append(At(x.End)).ToArray();
             var heat = SectionHeat.For(x, mode);
             var brush = mode == SummaryMode.Focus ? accent : ColorFor(mode, heat.Seconds);
-            var line = Line(path.Prepend(At(x.Start)).Append(At(x.End)), brush, active == x ? 11 : 7);
+            if (compact && active == x) Line(path, Brushes.White, 17).IsHitTestVisible = false;
+            var line = Line(path, brush, active == x ? 11 : 7);
             Link(line, x);
-            line.Opacity = heat.Limited ? .58 : 1;
+            line.Opacity = compact && CanOpen?.Invoke(x) == false ? .32 : heat.Limited ? .58 : 1;
             string spread = x.Attempts < 3 ? "Needs 3 passes" : $"{x.Spread:0.000} s";
             line.ToolTip = $"{summary.Location(x, unit)}   ·   {x.Attempts} {(x.Attempts == 1 ? "pass" : "passes")}\n" +
                 $"Median vs reference   {x.Delta:+0.000;-0.000;0.000} s\n" +
@@ -101,8 +105,10 @@ internal sealed class SummaryMap : Canvas
         }
         var occupied = new List<Rect>();
         var start = points[0];
-        // Follow the rendered route, skipping coincident samples near the line.
-        var forward = points.Select(p => p - start).FirstOrDefault(v => v.LengthSquared >= 9);
+        // A wrapped GPS export can join two different lanes at the line.
+        // Keep the marker at zero but read its heading just beyond that join.
+        var headingStart = points.Length > 2 ? points[1] : start;
+        var forward = points.Skip(1).Select(p => p - headingStart).FirstOrDefault(v => v.LengthSquared >= 9);
         if (forward.LengthSquared > 0)
         {
             forward.Normalize();
@@ -117,7 +123,7 @@ internal sealed class SummaryMap : Canvas
             });
             occupied.Add(new Rect(start.X - 12, start.Y - 12, 24, 24));
         }
-        if (mode != SummaryMode.Focus && active == null) return;
+        if (compact || mode != SummaryMode.Focus && active == null) return;
         foreach (var x in visible)
         {
             if (active != null && x != active) continue;

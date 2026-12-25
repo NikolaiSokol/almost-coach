@@ -29,7 +29,7 @@ public static class RecordingReplay
                 Throttle = Unit(row.Gas) is >= 0 and <= 1 ? Unit(row.Gas) : null
             };
             var frame = new LiveFrame(row.Tick, rate, row.Time, row.Session, row.Lap, pedals, row.Speed,
-                row.Driving, false, false, row.SessionState, false);
+                row.Driving, row.OnPitRoad, row.InGarage, row.SessionState, row.IsReplay);
             state.Accept(new(new SdkPacket(session, frame, new SdkSnapshot(0, 0, 0, row.Fraction, null)), null, SdkUpdateKind.Data));
         }
         token.ThrowIfCancellationRequested();

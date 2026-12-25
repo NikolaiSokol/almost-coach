@@ -6,8 +6,11 @@ namespace AlmostCoach.Desktop.Model;
 // Index a measured pass by its publication frame. Lap numbers alone repeat after Active Reset.
 public sealed record PassLink(int Section, int Lap, double Time, string Fingerprint)
 {
-    public static PassLink From(int section, LiveFrame f) =>
-        new(section, f.Lap, f.SessionTime, Key(f.Pedals.LapFraction, f.SpeedMetresPerSecond, f.Pedals.Brake));
+    public CornerTiming? Timing { get; init; }
+
+    public static PassLink From(int section, LiveFrame f, CornerTiming? timing = null) =>
+        new(section, f.Lap, f.SessionTime, Key(f.Pedals.LapFraction, f.SpeedMetresPerSecond, f.Pedals.Brake))
+        { Timing = timing };
 
     internal bool Matches(DiskFrame f) => Lap == f.Lap && Time == f.Time &&
         Fingerprint == Key(f.Fraction, f.Speed, f.Brake);
@@ -22,7 +25,11 @@ public sealed record PassLink(int Section, int Lap, double Time, string Fingerpr
     }
 }
 
-public sealed record FinishLink(double Time, double Seconds);
+public sealed record FinishLink(double Time, double Seconds)
+{
+    public int? Lap { get; init; } // Not present in older summaries.
+    internal bool Covers(double time) => Time >= time && Time - Seconds < time;
+}
 
 public sealed record RecordingLink(int SessionId, int SubSessionId, int Number, string Reference,
     PassLink[] Passes, FinishLink[] Finishes)
@@ -53,7 +60,8 @@ public sealed class RecordingReview
         CancellationToken token)
     {
         if (summary.Recording is not { Passes.Length: > 0, Finishes: not null } link ||
-            link.Passes.Any(p => p == null) || link.Finishes.Any(f => f == null || f.Seconds is <= 0 or > 86400) ||
+            link.Passes.Any(p => p == null || !double.IsFinite(p.Time)) ||
+            link.Finishes.Any(f => f == null || !double.IsFinite(f.Time) || !(f.Seconds is > 0 and <= 86400)) ||
             summary.Sections.Select(s => s.Section).Distinct().Count() != summary.Sections.Length)
             throw new InvalidDataException("This summary has no recording links. Drive a new session with disk telemetry enabled.");
         if (link.Reference != RecordingLink.ReferenceKey(reference))
@@ -90,7 +98,9 @@ public sealed class RecordingReview
         int rate, CancellationToken token = default)
     {
         var link = summary.Recording!;
-        var markers = link.Passes.GroupBy(p => p).Where(g => g.Count() == 1).Select(g => g.Key).ToLookup(p => p.Time);
+        // Timing is payload. Even conflicting timings cannot disambiguate identical frame anchors.
+        var markers = link.Passes.GroupBy(p => (p.Section, p.Lap, p.Time, p.Fingerprint))
+            .Where(g => g.Count() == 1).Select(g => g.First()).ToLookup(p => p.Time);
         var sections = summary.Sections.ToDictionary(x => x.Section);
         var matches = new Dictionary<PassLink, LinePass?>();
         var buffer = new Queue<DiskFrame>();
@@ -98,10 +108,10 @@ public sealed class RecordingReview
         foreach (var f in frames)
         {
             token.ThrowIfCancellationRequested();
-            if (!f.Driving || f.Session != link.Number || f.SessionState is < 1 or > 6 || !double.IsFinite(f.Time) ||
-                !(f.Lat is >= -90 and <= 90 && f.Lon is >= -180 and <= 180 &&
-                  f.Speed is >= 0 and < 200 && f.Brake is >= -1e-6 and <= 1.000001 &&
-                  f.Gas is >= -1e-6 and <= 1.000001 && f.Fraction is >= 0 and <= 1))
+            if (!f.Driving || f.OnPitRoad || f.InGarage || f.IsReplay ||
+                f.Session != link.Number || f.SessionState is < 1 or > 6 || !double.IsFinite(f.Time) ||
+                !(f.Speed is >= 0 and < 200 && f.Brake is >= -1e-6 and <= 1.000001 &&
+                  f.Fraction is >= 0 and <= 1))
             {
                 last = null;
                 buffer.Clear();
@@ -111,19 +121,34 @@ public sealed class RecordingReview
                 f.Time < prev.Time || f.Time - prev.Time > 2.01 / rate || f.Fraction < prev.Fraction ||
                 (f.Fraction - prev.Fraction) * summary.LengthMetres > 2 + 1.5 * f.Speed / rate))
                 buffer.Clear();
-            last = f;
-            buffer.Enqueue(f);
-            if (buffer.Count > rate * 90) buffer.Dequeue();
+            // A second occurrence of an anchor still conflicts when its GPS is missing.
+            // Discard the geometry, but count the frame when checking uniqueness.
+            if (f.Lat is >= -90 and <= 90 && f.Lon is >= -180 and <= 180)
+            {
+                last = f;
+                buffer.Enqueue(f);
+                if (buffer.Count > rate * 90) buffer.Dequeue();
+            }
+            else
+            {
+                last = null;
+                buffer.Clear();
+            }
             foreach (var marker in markers[f.Time])
             {
                 if (!marker.Matches(f) || !sections.TryGetValue(marker.Section, out var section)) continue;
                 if (!matches.TryAdd(marker, null)) { matches[marker] = null; continue; }
-                // Session time can repeat after a reset. Keep the pass but don't invent a
-                // fastest lap when more than one measured lap covers its timestamp.
-                var finishes = link.Finishes.Where(x => x.Time >= f.Time && x.Time - x.Seconds < f.Time)
-                    .Take(2).ToArray();
-                matches[marker] = DrivingLine.FromRecording(section, buffer, summary.LengthMetres, rate,
-                    finishes.Length == 1 ? finishes[0].Seconds : null);
+                if (last == null) continue;
+                // Reset clocks can put two attempts at the same section inside one lap
+                // interval, or put a single attempt inside two laps. Neither is unique.
+                var finishes = link.Finishes.Where(x => x.Covers(f.Time)).Take(2).ToArray();
+                double? seconds = finishes.Length == 1 &&
+                    (finishes[0].Lap == null || finishes[0].Lap == marker.Lap) &&
+                    link.Passes.Count(p => p.Section == marker.Section && finishes[0].Covers(p.Time)) == 1
+                    ? finishes[0].Seconds : null;
+                var pass = DrivingLine.FromRecording(section, buffer, summary.LengthMetres, rate, seconds);
+                matches[marker] = pass != null && marker.Timing is { } timing && double.IsFinite(timing.Total)
+                    ? pass with { Timing = timing } : pass;
             }
         }
         var lines = new List<DrivingLine>();

@@ -35,6 +35,20 @@ public sealed record DesktopSnapshot(
     public string SummaryStatus { get; init; } = "";
     public bool HasSummaryData { get; init; }
     public string ActionLabel => Running ? "Stop overlay" : "Start overlay";
+    public OverlayModule CheckedModules => Running ? ActiveModules : EnabledModules;
+    public string ActionCaption => System.Numerics.BitOperations.PopCount((uint)CheckedModules) switch
+    {
+        0 => ActionLabel,
+        1 => $"{ActionLabel} · 1 widget",
+        int n => $"{ActionLabel} · {n} widgets"
+    };
+    public Layout? DisplayLayout { get; init; }
+    public string TrackHeading => string.IsNullOrWhiteSpace(DisplayLayout?.Track) ? TrackLabel : DisplayLayout.Track;
+    public string TrackDetails => string.Join(" · ", new[] { DisplayLayout?.Configuration, CarLabel }
+        .Where(s => !string.IsNullOrWhiteSpace(s)));
+    public string CardHeading => Connected ? "IRACING SESSION" : "REFERENCE LAP";
+    public string? TrackStatus => !Connected || !HasReference ? null : Compatible ? "✓  Compatible" : CompatibilityText;
+    public string? OverlayNotice => Running && Connected || !CanToggle && HasReference ? CoachingStatus : null;
     public bool Compatible => Compatibility == Compatibility.Confirmed;
     public string? CornerNotice { get; init; }
     public CornerResult? Steering { get; init; }
@@ -52,7 +66,8 @@ public sealed class DesktopState
     private (int Number, int Rate)? sessionKey;
     private bool connected;
     private bool fresh;
-    private OverlayModule enabledModules = OverlayModule.BrakingPoint;
+    private OverlayModule enabledModules;
+    public DesktopState(OverlayModule selected = WidgetSettings.Default) => enabledModules = selected;
     private OverlayModule activeModules;
     private bool Running => activeModules != OverlayModule.None;
     private bool backgroundSummary;
@@ -102,7 +117,7 @@ public sealed class DesktopState
         var laps = measuredLaps.Select(x => x.Lap).ToArray();
         var corners = CornerReviews();
         var links = reviews.Where(x => x.Review.Timing != null).Select(x => x.Pass).ToArray();
-        var finishes = measuredLaps.Select(x => new FinishLink(x.Finish, x.Lap.Seconds)).ToArray();
+        var finishes = measuredLaps.Select(x => new FinishLink(x.Finish, x.Lap.Seconds) { Lap = x.Lap.Number }).ToArray();
         var ended = DateTimeOffset.Now;
         var claim = reference.Imported.Claim;
         string name = claim?.Driver ?? reference.FileName;
@@ -149,6 +164,7 @@ public sealed class DesktopState
             feedback is null ? null : Units.Feedback(feedback), pressure, trace, speed, throttle)
         {
             Units = Units,
+            DisplayLayout = connected ? session?.Layout : layout,
             Steering = steering,
             SummaryStatus = SummaryStatus(compatibility),
             HasSummaryData = summaryDirty || pendingSummary != null,
@@ -205,7 +221,9 @@ public sealed class DesktopState
 
     public void SetModuleEnabled(OverlayModule module, bool enabled)
     {
-        if (enabledModules.HasFlag(module) == enabled)
+        // Closing one floating window hides it for this run. Clicking its
+        // unchecked switch must reopen it even though it is still preferred.
+        if (enabledModules.HasFlag(module) == enabled && !(enabled && Running && !activeModules.HasFlag(module)))
             return;
         if (enabled)
         {
@@ -304,8 +322,9 @@ public sealed class DesktopState
             {
                 FinishSummary();
                 // Offline test sessions reuse (0, 0) across simulator launches.
+                // Missing IDs also cannot establish that a fresh launch is the same run.
                 // Keep the finished review accessible until new measurements arrive.
-                if (reviewSession is { Session.SessionId: 0, Session.SubSessionId: 0 })
+                if (reviewSession is { Session.SessionId: <= 0, Session.SubSessionId: <= 0 })
                     reviewSession = null;
                 connected = false;
                 session = null;
@@ -344,7 +363,9 @@ public sealed class DesktopState
         var compatibility = GetCompatibility();
         if (!CanAnalyze(compatibility))
         {
-            ResetCoaching(AnalysisStatus(compatibility));
+            // Unverified metadata interrupts measurement. Only a validated
+            // session change or a new run can rearm previously published zones.
+            InterruptCoaching(AnalysisStatus(compatibility));
             return;
         }
 
@@ -365,7 +386,7 @@ public sealed class DesktopState
             if (result.CompletedLap is { } lap)
             {
                 if (measuredLaps.Count >= 1000) measuredLaps.Dequeue();
-                measuredLaps.Enqueue((lap, packet.Frame.SessionTime));
+                measuredLaps.Enqueue((lap, lap.FinishSessionTime ?? packet.Frame.SessionTime));
             }
             summaryDirty = true;
         }
@@ -399,7 +420,7 @@ public sealed class DesktopState
         {
             if (reviews.Count >= 1000) reviews.Dequeue();
             var review = CornerReview.Measure(packet.Frame.Lap, corner);
-            reviews.Enqueue((review, PassLink.From(review.Section, packet.Frame)));
+            reviews.Enqueue((review, PassLink.From(review.Section, packet.Frame, review.Timing)));
             if (activeModules.HasFlag(OverlayModule.Breakdown)) breakdown = review;
             if (activeModules.HasFlag(OverlayModule.SteeringTrace)) steering = corner.Steering.Count > 0 ? corner : null;
             if (activeModules.HasFlag(OverlayModule.CornerSpeed)) speed = corner;

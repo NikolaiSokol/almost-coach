@@ -2,6 +2,9 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using AlmostCoach.Desktop.Model;
@@ -11,7 +14,9 @@ namespace AlmostCoach.Desktop;
 
 public partial class MainWindow : Window
 {
-    private readonly DesktopViewModel model = new();
+    private readonly DesktopViewModel model;
+    private readonly WidgetSettings widgetSettings;
+    private OverlayModule lastSelection;
     private readonly CancellationTokenSource cancellation = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(125) };
     private DiagnosticsWindow? diagnostics;
@@ -39,6 +44,9 @@ public partial class MainWindow : Window
     internal MainWindow(string settingsFolder)
     {
         this.settingsFolder = settingsFolder;
+        widgetSettings = new WidgetSettings(settingsFolder);
+        lastSelection = widgetSettings.Load();
+        model = new DesktopViewModel(lastSelection);
         garage = new GarageClient(GarageLogin.Http, settingsFolder);
         references = new ReferenceStore(settingsFolder);
         breakdownSettings = new BreakdownSettings(settingsFolder);
@@ -63,6 +71,7 @@ public partial class MainWindow : Window
         }
         Height = Math.Min(Height, SystemParameters.WorkArea.Height - 16);
         DataContext = model;
+        UpdateBreakdownPreview();
         if (Environment.GetCommandLineArgs().Contains("--active-reset-test"))
         {
             resetTest = new ResetTestCapture();
@@ -73,7 +82,11 @@ public partial class MainWindow : Window
         {
             if (args.PropertyName is nameof(model.View) or nameof(model.CanImport))
                 UpdateReviewButton();
-            if (args.PropertyName == nameof(model.View)) SyncOverlays();
+            if (args.PropertyName == nameof(model.View))
+            {
+                SyncOverlays();
+                SaveWidgetSelection();
+            }
         };
         SourceInitialized += (_, _) => DarkCaption(this);
         timer.Tick += (_, _) =>
@@ -209,6 +222,21 @@ public partial class MainWindow : Window
 
     private void OnToggle(object sender, RoutedEventArgs e) => model.Toggle();
 
+    private void SaveWidgetSelection()
+    {
+        if (lastSelection == model.View.EnabledModules) return;
+        lastSelection = model.View.EnabledModules;
+        try
+        {
+            widgetSettings.Save(lastSelection);
+            WidgetNotice.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            WidgetNotice.Visibility = Visibility.Visible;
+        }
+    }
+
     private void SetSummary(SessionSummary? value)
     {
         summary = value;
@@ -218,6 +246,14 @@ public partial class MainWindow : Window
     private void UpdateReviewButton()
     {
         bool hasReport = summary != null || model.View.HasSummaryData;
+        bool live = model.View.HasSummaryData;
+        ReportTitle.Text = live ? "Current session" : summary != null ? $"Last session · {summary.Track}" : "No session yet";
+        ReportDetails.Text = live ? model.View.SummaryStatus :
+            summary != null ? SummaryDetails(summary) :
+            !model.View.Connected && KeepSummary.IsChecked == true && model.View.HasReference
+                ? "Drive or open a recording." : model.View.SummaryStatus;
+        SummaryActivity.Visibility = !live && summary != null && model.View.Connected && KeepSummary.IsChecked == true
+            ? Visibility.Visible : Visibility.Collapsed;
         // A live checkpoint can arrive while a recording is loading. Keep Cancel
         // on the same button and never open two modal reports at once.
         if (replay != null)
@@ -234,10 +270,19 @@ public partial class MainWindow : Window
         OpenRecording.IsEnabled = model.CanImport && model.LoadedReference != null;
         OpenRecording.Content = "Open .ibt";
         OpenRecording.ToolTip = "Review a saved iRacing recording against the loaded reference.";
-        ReviewButton.Content = hasReport ? "Review" : "Review .ibt";
+        ReviewButton.Content = hasReport ? "Review ↗" : "Review .ibt";
         ReviewButton.ToolTip = model.View.HasSummaryData ? "Review completed corners and laps."
             : summary == null ? "Review an iRacing recording against your reference lap."
             : $"{summary.Track} · {summary.Ended.LocalDateTime:g}";
+    }
+
+    private static string SummaryDetails(SessionSummary report)
+    {
+        if (report.Laps == 0) return report.Attempts == 1 ? "1 corner pass" : $"{report.Attempts} corner passes";
+        string laps = report.Laps == 1 ? "1 lap" : $"{report.Laps} laps";
+        if (report.Best is not (> 0 and < 86400)) return laps;
+        var time = TimeSpan.FromMilliseconds(Math.Round(report.Best.Value * 1000));
+        return laps + " · Best " + time.ToString(time.TotalHours >= 1 ? @"h\:mm\:ss\.fff" : @"m\:ss\.fff");
     }
 
     private void CollectSummary(bool includeCurrent = false)
@@ -252,6 +297,16 @@ public partial class MainWindow : Window
     private void ChangeSummary(object sender, RoutedEventArgs e)
     {
         bool enabled = KeepSummary.IsChecked == true;
+        if (!enabled && summaries.HasSavedSummary)
+        {
+            // A live checkpoint can arrive while the question is open. Keep
+            // background saving active until the user confirms the change.
+            KeepSummary.IsChecked = true;
+            if (MessageBox.Show(this, "Turn off background analysis and remove the saved summary from this PC?\n\nYour iRacing recordings will be kept.",
+                "Turn off session summary", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) != MessageBoxResult.OK)
+                return;
+            KeepSummary.IsChecked = false;
+        }
         model.SetBackgroundSummary(enabled);
         try
         {
@@ -269,7 +324,7 @@ public partial class MainWindow : Window
             SummaryNotice.Visibility = Visibility.Visible;
             return;
         }
-        if (enabled) SaveSummary();
+        if (enabled && summary != null) SaveSummary();
         CollectSummary();
     }
 
@@ -372,6 +427,7 @@ public partial class MainWindow : Window
         var dialog = new BreakdownWindow(breakdownFields, model.View.Units) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         breakdownFields = dialog.Fields;
+        UpdateBreakdownPreview();
         SyncOverlays();
         try { breakdownSettings.Save(breakdownFields); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -380,9 +436,54 @@ public partial class MainWindow : Window
         }
     }
 
+    private DisplayUnits? previewUnits;
+
+    private void UpdateBreakdownPreview()
+    {
+        var units = model.View.Units;
+        previewUnits = units;
+        BreakdownPreview.Children.Clear();
+        TotalSample.Visibility = Visibility.Collapsed;
+        var times = new UniformGrid { Rows = 1, MinHeight = 29 };
+        var speeds = new UniformGrid { Rows = 1, MinHeight = 29 };
+        foreach (var (field, label) in BreakdownView.Options)
+        {
+            if (!breakdownFields.HasFlag(field)) continue;
+            string value = BreakdownSettings.Value(field, BreakdownWindow.Sample, units);
+            string color = BreakdownSettings.Gain(field, value) switch
+            {
+                1 => "GainBrush", -1 => "LossBrush", _ => "TextBrush"
+            };
+            if (field == BreakdownField.Total)
+            {
+                TotalSample.Text = value + " s";
+                TotalSample.SetResourceReference(TextBlock.ForegroundProperty, color);
+                TotalSample.Visibility = Visibility.Visible;
+                continue;
+            }
+            var row = (field & BreakdownSettings.Default) != 0 ? times : speeds;
+            var cell = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            cell.SetResourceReference(TextBlock.ForegroundProperty, "OverlayMutedBrush");
+            cell.Inlines.Add(new Run(label + " "));
+            var number = new Run(value) { FontWeight = FontWeights.SemiBold, FontSize = 17 };
+            number.SetResourceReference(TextElement.ForegroundProperty, color);
+            cell.Inlines.Add(number);
+            row.Children.Add(cell);
+        }
+        foreach (var row in new[] { times, speeds })
+        {
+            int count = row.Children.Count;
+            if (count == 0) continue;
+            if (count > 1) ((TextBlock)row.Children[count - 1]).TextAlignment = TextAlignment.Right;
+            if (count == 3) ((TextBlock)row.Children[1]).TextAlignment = TextAlignment.Center;
+            BreakdownPreview.Children.Add(row);
+        }
+    }
+
     private void SyncOverlays()
     {
         var view = model.View;
+        if (previewUnits != view.Units) UpdateBreakdownPreview();
         UpdateUnitsLabel();
         SyncOverlay(OverlayModule.BrakingPoint, "braking-overlay-position.json")?.Present(view.Feedback);
         SyncOverlay(OverlayModule.BrakePressure, "brake-pressure-overlay-position.json")?.PresentPressure(view.Pressure);

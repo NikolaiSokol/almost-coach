@@ -13,6 +13,12 @@ public static class BrakingComparer
     internal const double AbsenceNoiseFloor = 1e-6;
     internal const double MaximumAbsenceSampleGapMetres = 5;
 
+    internal static double CircularDelta(double from, double to, double lengthMetres)
+    {
+        double difference = to - from;
+        return (difference - Math.Round(difference)) * lengthMetres;
+    }
+
     internal sealed record Pairing(int? ReferenceIndex, int? DriverIndex,
         double? DeltaMetres, IReadOnlyList<int> Candidates)
     {
@@ -26,9 +32,10 @@ public static class BrakingComparer
         matching ??= new();
         Validate(referenceLayout, driverLayout, lengthMetres, matching);
 
-        var first = BrakingDetector.Detect(reference, detection);
-        var second = BrakingDetector.Detect(driver, detection);
-        return CompareDetected(first, second, reference.Samples, driver.Samples, lengthMetres, matching);
+        var first = BrakingDetector.Scan(reference, detection);
+        var second = BrakingDetector.Scan(driver, detection);
+        return CompareDetected(first.Complete(), second.Complete(), first.EvidenceSamples, second.EvidenceSamples,
+            lengthMetres, matching);
     }
 
     internal static void Validate(Layout referenceLayout, Layout driverLayout, double lengthMetres, MatchingSettings matching)
@@ -45,7 +52,7 @@ public static class BrakingComparer
     }
 
     internal static Comparison CompareDetected(DetectionResult first, DetectionResult second,
-        IReadOnlyList<Sample> reference, IReadOnlyList<Sample> driver, double lengthMetres, MatchingSettings matching)
+        IEnumerable<Sample> reference, IEnumerable<Sample> driver, double lengthMetres, MatchingSettings matching)
     {
         var pairings = Match(first.Accepted, second.Accepted, lengthMetres, matching.WindowMetres);
         var referenceSamples = reference.OrderBy(sample => sample.LapFraction).ToArray();
@@ -61,16 +68,12 @@ public static class BrakingComparer
         var fromReference = first.Select(_ => new List<int>()).ToArray();
         var fromDriver = second.Select(_ => new List<int>()).ToArray();
 
-        double Delta(int i, int j)
-        {
-            double difference = second[j].StartFraction - first[i].StartFraction;
-            return (difference - Math.Round(difference)) * lengthMetres;
-        }
+        double Delta(int i, int j) => CircularDelta(first[i].StartFraction, second[j].StartFraction, lengthMetres);
 
         for (int i = 0; i < first.Count; i++)
         for (int j = 0; j < second.Count; j++)
         {
-            if (Math.Abs(Delta(i, j)) <= windowMetres)
+            if (Math.Abs(Delta(i, j)) <= windowMetres + MeasurementPrecision.Metres)
             {
                 fromReference[i].Add(j);
                 fromDriver[j].Add(i);
@@ -111,7 +114,7 @@ public static class BrakingComparer
 
         if (pair.DeltaMetres is double delta)
         {
-            var kind = Math.Abs(delta) <= settings.OnTargetMetres ? MatchKind.OnTarget :
+            var kind = Math.Abs(delta) <= settings.OnTargetMetres + MeasurementPrecision.Metres ? MatchKind.OnTarget :
                 delta < 0 ? MatchKind.Early : MatchKind.Late;
             return Result(kind, ComparisonEvidence.UniqueMatch);
         }
@@ -148,12 +151,12 @@ public static class BrakingComparer
             double offset = from.LapFraction - regionStart;
             offset -= Math.Floor(offset);
             // A segment can overlap from inside the region or cross its start from behind.
-            if (offset > span && offset + step < 1)
+            if (offset > span + MeasurementPrecision.Fraction && offset + step < 1 - MeasurementPrecision.Fraction)
                 continue;
 
             if (Math.Max(from.Brake, to.Brake) > AbsenceNoiseFloor)
                 return ComparisonEvidence.PedalInputObserved;
-            hasGap |= step * lengthMetres > MaximumAbsenceSampleGapMetres;
+            hasGap |= step * lengthMetres > MaximumAbsenceSampleGapMetres + MeasurementPrecision.Metres;
         }
 
         return hasGap ? ComparisonEvidence.InsufficientCoverage : ComparisonEvidence.NoPedalInputObserved;

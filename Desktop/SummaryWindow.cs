@@ -13,31 +13,41 @@ internal sealed class SummaryWindow : Window
     internal SummaryWindow(SessionSummary s, DisplayUnits display, DistanceUnit unit, Action<DistanceUnit> saveUnit, Lap? reference = null)
     {
         Title = "ALMOST COACH · Session Summary";
+        Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = FindResource("DarkScrollBar");
+        Resources["MutedBrush"] = FindResource("OverlayMutedBrush");
         Width = 564;
         MaxHeight = SystemParameters.WorkArea.Height - 16;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ResizeMode = ResizeMode.NoResize;
-        Background = (Brush)FindResource("BackgroundBrush");
+        Background = (Brush)FindResource("OverlayBrush");
         FontFamily = new FontFamily("Segoe UI");
         SourceInitialized += (_, _) => MainWindow.DarkCaption(this);
 
         var body = new StackPanel { Margin = new Thickness(20, 18, 20, 10) };
-        Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var overviewPage = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Content = overviewPage;
         TextBlock Text(string value, double size = 13, string color = "TextBrush", bool bold = false)
             => new() { Text = value, FontSize = size, Foreground = (Brush)FindResource(color),
                 FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Margin = new Thickness(0, 2, 0, 2) };
         StackPanel Card(string title)
         {
             var panel = new StackPanel();
-            body.Children.Add(new Border { Style = (Style)FindResource("Panel"), Child = panel });
+            body.Children.Add(new Border { Style = (Style)FindResource("Panel"), Child = panel,
+                CornerRadius = new(9), BorderThickness = new(0), Background = (Brush)FindResource("ReviewTile") });
             panel.Children.Add(Text(title, 14, bold: true));
             return panel;
         }
         static string Time(double? seconds) => seconds is double t && t >= 0 && t < 86400
             ? TimeSpan.FromMilliseconds(Math.Round(t * 1000)).ToString(t >= 3600 ? @"h\:mm\:ss\.fff" : @"mm\:ss\.fff") : "—";
         static string Delta(double d) => FormattableString.Invariant($"{d:+0.000;-0.000;0.000} s");
-        body.Children.Add(Text("Session Summary", 22, bold: true));
+        var headingPanel = new DockPanel();
+        var compare = new Button { Content = "Compare sections  ›", Background = (Brush)FindResource("OverlayRuleBrush"),
+            Padding = new Thickness(12, 6, 12, 6), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(compare, Dock.Right);
+        headingPanel.Children.Add(compare);
+        headingPanel.Children.Add(Text("Session Summary", 22, bold: true));
+        body.Children.Add(headingPanel);
         body.Children.Add(Text(s.Track + " · " + s.Car));
         var meta = Text($"{s.Ended.LocalDateTime:g}   ·   {s.Laps} full {(s.Laps == 1 ? "lap" : "laps")}   ·   {s.Attempts} corner {(s.Attempts == 1 ? "pass" : "passes")}", 12, "MutedBrush");
         meta.Margin = new Thickness(0, 2, 0, 14);
@@ -83,7 +93,14 @@ internal sealed class SummaryWindow : Window
             return button;
         }
 
-        var hint = Text("Click a section or row to compare racing lines from an iRacing .ibt recording.", 12, "MutedBrush");
+        string? blocked = s.Recording is not { Passes.Length: > 0 }
+            ? "No linked passes. Open the original .ibt to review individual sections."
+            : s.Route is not { Length: > 1 } ? "Racing lines require a reference with GPS coordinates."
+            : reference == null || s.Recording.Reference != RecordingLink.ReferenceKey(reference)
+                ? $"Load the original reference for racing lines · {s.Reference} · {Time(s.ReferenceSeconds)}."
+                : null;
+        compare.Visibility = blocked == null && s.Sections.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var hint = Text(blocked ?? "Select a section or row to compare racing lines and pedals.", 12, "MutedBrush");
         hint.TextWrapping = TextWrapping.Wrap;
         var browse = new Button { Content = "Choose .ibt", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 5, 0, 0) };
         var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "iRacing", "telemetry");
@@ -94,17 +111,13 @@ internal sealed class SummaryWindow : Window
         SectionLoss? requested = null;
         bool loading = false;
 
-        async void OpenLine(SectionLoss section, string? path = null)
+        async void OpenLine(SectionLoss? section, string? path = null)
         {
-            if (loading || token.IsCancellationRequested) return;
+            if (loading || token.IsCancellationRequested || blocked != null || reference == null) return;
             requested = section;
-            if (s.Recording == null || reference == null || s.Route is not { Length: > 1 })
-            {
-                hint.Text = s.Recording == null ? "This older summary has no recording links. Drive a new session with disk telemetry enabled." :
-                    "Load the original GPS reference before reviewing racing lines.";
-                return;
-            }
             loading = true;
+            compare.IsEnabled = false;
+            compare.Content = "Loading…";
             browse.Visibility = Visibility.Collapsed;
             try
             {
@@ -120,14 +133,16 @@ internal sealed class SummaryWindow : Window
                     }, token);
                 }
                 if (token.IsCancellationRequested) return;
-                if (!review.Lines.Any(x => x.Section.Section == section.Section))
+                var target = section != null ? review.Lines.FirstOrDefault(x => x.Section.Section == section.Section)
+                    : review.Lines.FirstOrDefault(x => x.Section == largest) ?? review.Lines.FirstOrDefault();
+                if (target == null)
                 {
                     hint.Text = "No continuous GPS pass for this section. Try another section or recording.";
                     browse.Visibility = Visibility.Visible;
                     return;
                 }
-                hint.Text = "Click another section to compare racing lines.";
-                new LineWindow(s, review, section.Section, display, unit) { Owner = this }.ShowDialog();
+                hint.Text = "Select a section or row to compare racing lines and pedals.";
+                ShowSections(new SectionReview(s, review, target.Section.Section, display, unit), overviewPage);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -135,12 +150,22 @@ internal sealed class SummaryWindow : Window
                 hint.Text = error.Message;
                 browse.Visibility = Visibility.Visible;
             }
-            finally { loading = false; }
+            finally
+            {
+                loading = false;
+                compare.Content = "Compare sections  ›";
+                compare.IsEnabled = true;
+            }
         }
+        compare.Click += (_, _) => OpenLine(null);
+        Loaded += (_, _) =>
+        {
+            if (RecordingPath != null && compare.Visibility == Visibility.Visible) OpenLine(null, RecordingPath);
+        };
         browse.Click += (_, _) =>
         {
             var dialog = new OpenFileDialog { Filter = "iRacing telemetry|*.ibt", InitialDirectory = folder };
-            if (requested != null && dialog.ShowDialog(this) == true) OpenLine(requested, dialog.FileName);
+            if (dialog.ShowDialog(this) == true) OpenLine(requested, dialog.FileName);
         };
 
         if (s.Sections.Length > 0)
@@ -155,7 +180,7 @@ internal sealed class SummaryWindow : Window
                     Choice(units, name, () => unit == choice, () => { unit = choice; saveUnit(unit); }).ToolTip = choice.ToString();
                 if (s.Route is { Length: > 1 })
                 {
-                    map = new SummaryMap(s, losses);
+                    map = new SummaryMap(s, losses) { CanOpen = _ => blocked == null };
                     map.OpenSection += x => OpenLine(x);
                     focus.Children.Add(new Viewbox { Child = map, MaxHeight = 200 });
                     updates.Add(() => map.ShowSections(unit, mode));
@@ -171,8 +196,11 @@ internal sealed class SummaryWindow : Window
 
         void Link(FrameworkElement item, SectionLoss loss)
         {
-            item.Cursor = System.Windows.Input.Cursors.Hand;
-            item.MouseLeftButtonUp += (_, _) => OpenLine(loss);
+            if (blocked == null)
+            {
+                item.Cursor = System.Windows.Input.Cursors.Hand;
+                item.MouseLeftButtonUp += (_, _) => OpenLine(loss);
+            }
             if (map == null) return;
             item.MouseEnter += (_, _) => map.ShowSections(unit, mode, loss);
             item.MouseLeave += (_, _) => map.ShowSections(unit, mode);
@@ -301,5 +329,52 @@ internal sealed class SummaryWindow : Window
                 ? "Map unavailable. Import a reference with Lat and Lon for your next drive."
                 : "Hover over a row to highlight the full section."), 12, "MutedBrush"));
         body.Children.Add(Text("Passes include partial laps and practice attempts.", 12, "MutedBrush"));
+    }
+
+    // Keep the overview, filters and scroll position intact while exploring the recording.
+    private void ShowSections(SectionReview view, ScrollViewer overview)
+    {
+        var original = new Rect(Left, Top, ActualWidth, ActualHeight);
+        var area = SystemParameters.WorkArea;
+        Title = "ALMOST COACH · Session review";
+        SizeToContent = SizeToContent.Manual;
+        ResizeMode = ResizeMode.CanResize;
+        MaxHeight = double.PositiveInfinity;
+        MinWidth = Math.Min(938, area.Width - 16);
+        MinHeight = Math.Min(680, area.Height - 16);
+        Width = Math.Min(1240, area.Width - 16);
+        Height = Math.Min(818, area.Height - 16);
+        var centre = new Point(original.Left + original.Width / 2, original.Top + original.Height / 2);
+        Left = centre.X - Width / 2;
+        Top = centre.Y - Height / 2;
+        if (area.Contains(centre))
+        {
+            Left = Math.Clamp(Left, area.Left, area.Right - Width);
+            Top = Math.Clamp(Top, area.Top, area.Bottom - Height);
+        }
+        var scroll = new ScrollViewer { Content = view };
+        scroll.SizeChanged += (_, _) =>
+        {
+            // Constrain the sidebar list independently so many corners don't push the plots off screen.
+            scroll.HorizontalScrollBarVisibility = scroll.ActualWidth < view.MinWidth + 12
+                ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            scroll.VerticalScrollBarVisibility = scroll.ActualHeight < view.MinHeight + 5
+                ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            view.FitHeight(scroll.ActualHeight);
+        };
+        Content = scroll;
+        view.ReturnToSummary += () =>
+        {
+            WindowState = WindowState.Normal;
+            ResizeMode = ResizeMode.NoResize;
+            MinWidth = MinHeight = 0;
+            MaxHeight = area.Height - 16;
+            Width = original.Width;
+            Left = original.Left;
+            Top = original.Top;
+            Title = "ALMOST COACH · Session Summary";
+            Content = overview;
+            SizeToContent = SizeToContent.Height;
+        };
     }
 }

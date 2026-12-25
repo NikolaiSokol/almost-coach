@@ -45,7 +45,7 @@ internal sealed class ModulePreview : FrameworkElement
 
         void Pair(string a, string b, bool speed)
         {
-            double second = ActualWidth * (speed ? .39 : .5);
+            double second = ActualWidth * (speed ? .36 : .46);
             dc.DrawRoundedRectangle(driver, null, new Rect(0, 11, 8, 8), 2, 2);
             dc.DrawRoundedRectangle(reference, null, new Rect(second, 11, 8, 8), 2, 2);
             Label(a, 14, 17);
@@ -56,14 +56,14 @@ internal sealed class ModulePreview : FrameworkElement
         void Trace(string path, Brush brush)
         {
             var curve = Geometry.Parse(path).Clone();
-            curve.Transform = new ScaleTransform(ActualWidth / 180, 1);
+            curve.Transform = new ScaleTransform(ActualWidth / 180, ActualHeight / 30);
             dc.DrawGeometry(null, new Pen(brush, 1.9) { LineJoin = PenLineJoin.Round }, curve);
         }
 
         switch (Module)
         {
             case OverlayModule.BrakingPoint:
-                Label(Units.Distance(4) + " late", 0, 20);
+                Label(Units.Distance(4) + " late", 0, 18);
                 break;
             case OverlayModule.BrakePressure:
                 Pair("91%", "78%", false);

@@ -16,6 +16,8 @@ public sealed record LiveAdjustment(string Check, int Tick, double Reported, dou
 public sealed record MeasuredLap(double First, double Second, double Third)
 {
     public double Seconds => First + Second + Third;
+    public int? Number { get; init; }
+    public double? FinishSessionTime { get; init; }
 }
 
 public sealed record LiveUpdate(LiveState State, string Detail, IReadOnlyList<LiveFeedback> Feedback,
@@ -29,12 +31,16 @@ public sealed record LiveUpdate(LiveState State, string Detail, IReadOnlyList<Li
 
 public sealed class LiveCoaching
 {
-    private const string AwaitingTelemetry = "Waiting for continuous forward on-track telemetry.";
+    private static readonly LiveUpdate Waiting = new(LiveState.WaitingForStart,
+        "Waiting for continuous forward on-track telemetry.", []);
+    private static readonly LiveUpdate Coaching = new(LiveState.Coaching,
+        "Coaching on continuously observed track telemetry.", []);
     private const double ClockToleranceSeconds = 1e-6;
     private const double CrawlSpeedMetresPerSecond = .5;
     private const double CrawlRetreatMetres = .05;
     private static readonly DetectionSettings BrakeSettings = new();
-    private readonly Lap reference;
+    private static readonly MatchingSettings Matching = new();
+    private readonly BrakingReference reference;
     private readonly Layout expected;
     private readonly int maxLapSamples;
     private LiveSession? session;
@@ -48,10 +54,12 @@ public sealed class LiveCoaching
     private ActiveLap? tail;
     private CornerAnalysis? corners;
     private CornerResult? pendingCorner;
-    private double? startLine, firstSplit, secondSplit;
+    private double? startLine, firstSplit, secondSplit, reachedFinish;
     private int? lapLabel;
     private bool lapLabelTrusted;
     private readonly Dictionary<string, int> publishedReferenceLaps = [];
+    // Scratch space only. Published updates always own their own result list.
+    private readonly List<LiveFeedback> frameFeedback = [];
     private readonly List<(double Position, double Speed)> practiceHistory = [];
     private LiveFrame? resetAnchor;
     private bool pendingReset;
@@ -65,8 +73,7 @@ public sealed class LiveCoaching
         if (maxLapSamples < 2)
             throw new ArgumentOutOfRangeException(nameof(maxLapSamples));
         // Reject malformed reference laps at startup, before entering the simulator.
-        BrakingDetector.Detect(reference);
-        this.reference = reference;
+        this.reference = new BrakingReference(reference, BrakeSettings);
         this.expected = expected;
         this.maxLapSamples = maxLapSamples;
     }
@@ -119,10 +126,15 @@ public sealed class LiveCoaching
         if (observedSession != session || sessionKey != key)
         {
             Interrupt();
-            publishedReferenceLaps.Clear();
+            // A rate change breaks the sample sequence, not the driver's run.
+            if (observedSession != session || sessionKey?.Number != frame.SessionNumber)
+                publishedReferenceLaps.Clear();
             session = observedSession;
             sessionKey = key;
-            corners = null;
+            // Interrupt already cleared the driver's pass. The reference
+            // windows depend only on this coach's lap and the SDK scale.
+            if (corners?.LengthMetres != observedSession.TrackLengthMetres)
+                corners = null;
         }
 
         if (resetAnchor is { } anchor && (anchor.Lap != frame.Lap || anchor.SessionNumber != frame.SessionNumber ||
@@ -132,7 +144,7 @@ public sealed class LiveCoaching
         if (previous is not { } last)
         {
             Seed(frame);
-            return Status([]);
+            return Status;
         }
 
         if (heldTime is { } held)
@@ -170,7 +182,7 @@ public sealed class LiveCoaching
             CanBridgeClockStep(last.Pedals, frame.Pedals, lastRawInterval, 1d / frame.TickRate))
         {
             heldTime = frame;
-            return Status([]);
+            return Status;
         }
         if (ticks != 1 || !(dt > 0 && dt <= 3d / frame.TickRate))
             return RejectTiming(last, frame, ticks);
@@ -210,7 +222,7 @@ public sealed class LiveCoaching
             lapLabel = frame.Lap;
             lapLabelTrusted = IsAwayFromSeam(frame.Pedals.LapFraction);
             positionHighWater = frame.Pedals.LapFraction;
-            return Status([]);
+            return Status;
         }
 
         int expectedLap = lapLabel!.Value + (crossed ? 1 : 0);
@@ -221,7 +233,7 @@ public sealed class LiveCoaching
             // Require a large instantaneous retreat to a previously observed moving
             // frame, then verify forward motion before starting a new attempt.
             if (publish && frame.Lap == last.Lap && frame.Lap == lapLabel &&
-                -rawStep * observedSession.TrackLengthMetres >= 100 &&
+                -rawStep * observedSession.TrackLengthMetres >= 100 - MeasurementPrecision.Metres &&
                 IsAwayFromSeam(frame.Pedals.LapFraction) &&
                 IsNominalInterval(frame.SessionTime - last.SessionTime, frame.TickRate) &&
                 MatchesPracticePoint(metres, frame.SpeedMetresPerSecond, observedSession.TrackLengthMetres))
@@ -242,8 +254,8 @@ public sealed class LiveCoaching
         bool sameBrakeBand = SameBrakeBand(last.Pedals.Brake, frame.Pedals.Brake);
         bool clampPosition = !crossed && frame.Lap == last.Lap && expectedLap == frame.Lap &&
             IsAwayFromSeam(positionHighWater) && IsAwayFromSeam(position) &&
-            (retreat > LapDetection.PositionNoise || (correctingPosition && retreat > 0)) &&
-            retreat * observedSession.TrackLengthMetres <= CrawlRetreatMetres &&
+            (retreat > LapDetection.PositionNoise + MeasurementPrecision.Fraction || (correctingPosition && retreat > 0)) &&
+            retreat * observedSession.TrackLengthMetres <= CrawlRetreatMetres + MeasurementPrecision.Metres &&
             Math.Max(last.SpeedMetresPerSecond, frame.SpeedMetresPerSecond) <= CrawlSpeedMetresPerSecond &&
             sameBrakeBand;
         bool leftPositionEnvelope = correctingPosition && !crossed && retreat > 0 && !clampPosition;
@@ -253,11 +265,12 @@ public sealed class LiveCoaching
         // 5 m of slack plus twice the distance at the higher endpoint speed.
         double elapsed = frame.SessionTime - last.SessionTime;
         double forwardLimit = 5 + 2 * Math.Max(last.SpeedMetresPerSecond, frame.SpeedMetresPerSecond) * elapsed;
-        if (step * observedSession.TrackLengthMetres > forwardLimit)
+        if (step * observedSession.TrackLengthMetres > forwardLimit + MeasurementPrecision.Metres)
             return Lose(LiveState.ContinuityLost, "Forward jump exceeds plausible travel for this interval.",
                 new("ForwardJump", last, frame, expectedLap, crossed, step));
-        if (!lapConsistent || step > LapDetection.MaxStep || leftPositionEnvelope || crossingFromClampedPosition ||
-            (step < -LapDetection.PositionNoise && !clampPosition))
+        if (!lapConsistent || step > LapDetection.MaxStep + MeasurementPrecision.Fraction ||
+            leftPositionEnvelope || crossingFromClampedPosition ||
+            (step < -LapDetection.PositionNoise - MeasurementPrecision.Fraction && !clampPosition))
             return Lose(LiveState.ContinuityLost, "Lap counter or position discontinuity.",
                 new(!lapConsistent ? "LapCounter" : "PositionStep", last, frame, expectedLap, crossed, step));
 
@@ -282,36 +295,36 @@ public sealed class LiveCoaching
             current = StartSegment(observedSession, expectedLap, frame);
         }
 
-        corners ??= new CornerAnalysis(reference, observedSession.TrackLengthMetres);
+        corners ??= new CornerAnalysis(reference.Lap, observedSession.TrackLengthMetres);
         if (crossed) corners.Reset();
-        var feedback = new List<LiveFeedback>();
+        frameFeedback.Clear();
         try
         {
             if (current is null)
             {
                 if (step <= LapDetection.PositionNoise || clampPosition)
-                    return Status([]) with { Adjustment = adjustment };
+                    return adjustment == null ? Status : Status with { Adjustment = adjustment };
                 // Seed with the preceding validated sample. Coverage begins here, even
                 // if this is an out-lap or the car has just recovered from a spin.
                 current = StartSegment(observedSession, expectedLap, last);
                 corners.Add(last.Pedals.LapFraction, last.SpeedMetresPerSecond, last.Pedals.Throttle, last.Pedals.SteeringRadians, last.SessionTime);
-                AddFrame(current, last, feedback, allowOnset: true, publish);
+                AddFrame(current, last, allowOnset: true, publish);
             }
             if (tail is not null)
             {
                 if (tail.Stream.BufferedSamples >= maxLapSamples)
                     return Lose(LiveState.ContinuityLost, "Live lap buffer limit reached while settling a boundary application.");
-                AddFrame(tail, measuredFrame, feedback, allowOnset: true, publish);
+                AddFrame(tail, measuredFrame, allowOnset: true, publish);
                 if (publish && !tail.Stream.HasPending)
                 {
                     foreach (var result in tail.Stream.FinishObserved())
-                        feedback.Add(new(tail.Number, frame.SessionTime, result));
+                        frameFeedback.Add(new(tail.Number, frame.SessionTime, result));
                     tail = null;
                 }
             }
             if (current.Stream.BufferedSamples >= maxLapSamples)
                 return Lose(LiveState.ContinuityLost, "Live lap buffer limit reached.");
-            AddFrame(current, measuredFrame, feedback, allowOnset: tail is null, publish);
+            AddFrame(current, measuredFrame, allowOnset: tail is null, publish);
         }
         catch (InvalidDataException error)
         {
@@ -322,7 +335,7 @@ public sealed class LiveCoaching
         if (confirmedReset)
             diagnostics = [FormattableString.Invariant($"Active Reset · new attempt · tick {last.Tick} · lap {last.Lap} · {last.Pedals.LapFraction * observedSession.TrackLengthMetres:F2} m")];
         List<LiveFeedback>? published = null;
-        foreach (var item in feedback)
+        foreach (var item in frameFeedback)
         {
             if (ShouldPublish(item))
                 (published ??= []).Add(item);
@@ -343,8 +356,11 @@ public sealed class LiveCoaching
                 completed = ready;
             }
         }
-        return Status(published ?? []) with { Adjustment = adjustment, PublicationDiagnostics = diagnostics ?? [],
-            Corner = completed, CompletedLap = MeasureLap(last, measuredFrame, crossed) };
+        var completedLap = MeasureLap(last, measuredFrame, crossed);
+        if (published == null && diagnostics == null && adjustment == null && completed == null && completedLap == null)
+            return Status;
+        return Status with { Feedback = published ?? [], Adjustment = adjustment, PublicationDiagnostics = diagnostics ?? [],
+            Corner = completed, CompletedLap = completedLap };
     }
 
     // Only validated intervals reach here. A partial first lap cannot set splits.
@@ -354,13 +370,18 @@ public sealed class LiveCoaching
         double At(double x) => last.SessionTime + (frame.SessionTime - last.SessionTime) * (x - a) / (b - a);
         if (crossed)
         {
-            double finish = b > a ? At(1) : frame.SessionTime;
+            // The SDK can report both 1 and 0 at the same physical line.
+            // Confirm the wrap first, then time the lap to its first arrival.
+            double finish = reachedFinish ?? (b > a ? At(1) : last.SessionTime);
             MeasuredLap? lap = startLine is double s && firstSplit is double t && secondSplit is double u &&
-                s < t && t < u && u < finish ? new(t - s, u - t, finish - u) : null;
+                s < t && t < u && u < finish
+                ? new(t - s, u - t, finish - u) { Number = lapLabel - 1, FinishSessionTime = finish }
+                : null;
             startLine = finish;
-            firstSplit = secondSplit = null;
+            firstSplit = secondSplit = reachedFinish = null;
             return lap;
         }
+        if (b == 1) reachedFinish ??= frame.SessionTime;
         if (startLine != null && b > a)
         {
             if (a < 1d / 3 && b >= 1d / 3) firstSplit ??= At(1d / 3);
@@ -374,7 +395,7 @@ public sealed class LiveCoaching
         // A dropped tick invalidates the measurement, but a confirmed save point
         // is still useful for identifying a later, independently verified return.
         bool Matches(double position, double velocity) =>
-            Math.Abs(position - metres) <= .01 && Math.Abs(velocity - speed) <= .15;
+            Math.Abs(position - metres) <= .01 + MeasurementPrecision.Metres && Math.Abs(velocity - speed) <= .15;
         if (resetAnchor is { } anchor && Matches(anchor.Pedals.LapFraction * length, anchor.SpeedMetresPerSecond))
             return true;
         return practiceHistory.Exists(point => Matches(point.Position, point.Speed));
@@ -393,14 +414,14 @@ public sealed class LiveCoaching
     public static bool CanBridgeClockStep(Sample from, Sample to, double anchorInterval, double period) =>
         Math.Abs(anchorInterval - period) <= ClockToleranceSeconds &&
         IsAwayFromSeam(from.LapFraction) && IsAwayFromSeam(to.LapFraction) &&
-        to.LapFraction - from.LapFraction is > 0 and <= LapDetection.MaxStep &&
+        to.LapFraction - from.LapFraction is > 0 and <= LapDetection.MaxStep + MeasurementPrecision.Fraction &&
         SameBrakeBand(from.Brake, to.Brake);
 
     private static bool SameBrakeBand(double a, double b) =>
         (a < BrakeSettings.Release) == (b < BrakeSettings.Release) &&
         (a < BrakeSettings.Start) == (b < BrakeSettings.Start);
 
-    private LiveUpdate Duplicate(LiveFrame last, LiveFrame frame) => frame == last ? Status([]) :
+    private LiveUpdate Duplicate(LiveFrame last, LiveFrame frame) => frame == last ? Status :
         Lose(LiveState.ContinuityLost, "An SDK tick was repeated with different values.",
             new("ConflictingTick", last, frame, lapLabel, null, null));
 
@@ -425,7 +446,7 @@ public sealed class LiveCoaching
 
     private ActiveLap StartSegment(LiveSession observedSession, int lap, LiveFrame first) =>
         new(lap, first.SessionTime, new StreamingComparison(reference, expected, observedSession.Layout,
-            observedSession.TrackLengthMetres, 1d / first.TickRate, null, null, observedLap: true));
+            observedSession.TrackLengthMetres, 1d / first.TickRate, Matching, observedLap: true));
 
     private bool ShouldPublish(LiveFeedback item)
     {
@@ -440,15 +461,13 @@ public sealed class LiveCoaching
     private static bool IsAwayFromSeam(double fraction) =>
         fraction > LapDetection.MaxStep && fraction < 1 - LapDetection.MaxStep;
 
-    private static void AddFrame(ActiveLap lap, LiveFrame frame, List<LiveFeedback> output, bool allowOnset, bool publish)
+    private void AddFrame(ActiveLap lap, LiveFrame frame, bool allowOnset, bool publish)
     {
         foreach (var result in lap.Stream.Add(frame.Pedals, frame.SessionTime - lap.StartTime, allowOnset, publish))
-            output.Add(new(lap.Number, frame.SessionTime, result));
+            frameFeedback.Add(new(lap.Number, frame.SessionTime, result));
     }
 
-    private LiveUpdate Status(IReadOnlyList<LiveFeedback> feedback) => current is null
-        ? new(LiveState.WaitingForStart, AwaitingTelemetry, feedback)
-        : new(LiveState.Coaching, "Coaching on continuously observed track telemetry.", feedback);
+    private LiveUpdate Status => current == null ? Waiting : Coaching;
 
     private LiveUpdate Lose(LiveState state, string detail, LiveContinuity? continuity = null)
     {
@@ -460,7 +479,8 @@ public sealed class LiveCoaching
 
     private void ResetContinuity()
     {
-        startLine = firstSplit = secondSplit = null;
+        frameFeedback.Clear();
+        startLine = firstSplit = secondSplit = reachedFinish = null;
         pendingCorner = null;
         corners?.Reset();
         practiceHistory.Clear();

@@ -7,6 +7,10 @@ internal static class DesktopTests
     internal static (string Name, Action Run)[] Cases =>
     [
         ("Desktop converts raw distances and speeds only for display", Units),
+        ("Saved widget sets restore without opening windows and allow no widgets", RestoreWidgets),
+        ("A hidden widget reopens in one click while Stop keeps the selection", RestoreHiddenWidget),
+        ("The dashboard separates the selected layout from a connected track", DashboardDetails),
+        ("Summary removal can distinguish saved reports from empty preferences", SavedReport),
         ("Breakdown gain and loss follow rounded timing and speed signs", DeltaColors),
         ("Unit preference persists and follows the simulator in Auto", UnitSelection),
         ("Adjacent zones publish both traces together after the later window closes", () => Adjacent(220, false)),
@@ -53,6 +57,7 @@ internal static class DesktopTests
         ("Both widgets publish fresh measurements after repeated same-lap pit returns", PitRestarts),
         ("Same-run duplicates stay hidden and appear in diagnostics", DuplicateDiagnostic),
         ("Brief SDK outages interrupt measurements without rearming published zones", TransientOutage),
+        ("An unverified layout cannot rearm an already measured zone", UnverifiedLayout),
         ("Watching a different session in replay preserves live duplicate protection", ReplaySession),
         ("Overlay stores keep independent positions and first placement avoids overlap", IndependentPositions),
         ("New widget uses remaining space when all adjacent positions are occupied", () =>
@@ -182,6 +187,89 @@ internal static class DesktopTests
         state.Accept(Packet(901));
         var ready = state.Snapshot();
         Require(ready.ShowRoute && ready.CarLabel == ready.SimulatorCar && ready.ReferenceDetails == ready.ReferenceCar);
+    }
+
+    private static void RestoreWidgets()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WidgetSettings(dir.FullName);
+            Require(store.Load() == OverlayModule.BrakingPoint);
+            foreach (var set in new[] { OverlayModule.None, OverlayModule.Breakdown | OverlayModule.ThrottleTrace,
+                Enum.GetValues<OverlayModule>().Aggregate((a, b) => a | b) })
+            {
+                store.Save(set);
+                var restart = new DesktopState(new WidgetSettings(dir.FullName).Load());
+                Require(restart.SetReference(Known()));
+                restart.Accept(Packet(900));
+                var view = restart.Snapshot();
+                Require(view.CheckedModules == set && view.EnabledModules == set && !view.Running &&
+                    view.CanToggle == (set != OverlayModule.None));
+            }
+            var path = dir.GetFiles().Single().FullName;
+            File.WriteAllText(path, "128");
+            Require(store.Load() == WidgetSettings.Default);
+            File.WriteAllText(path, "Broken");
+            Require(store.Load() == WidgetSettings.Default);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private static void RestoreHiddenWidget()
+    {
+        var pair = OverlayModule.Breakdown | OverlayModule.BrakeTrace;
+        var state = new DesktopState(pair);
+        Require(state.SetReference(Known()) && state.Snapshot().ActionCaption == "Start overlay · 2 widgets");
+        state.Toggle();
+        state.CloseModule(OverlayModule.BrakeTrace);
+        Require(state.Snapshot() is { CheckedModules: OverlayModule.Breakdown, ActionCaption: "Stop overlay · 1 widget" });
+        state.SetModuleEnabled(OverlayModule.BrakeTrace, true);
+        Require(state.Snapshot().ActiveModules == pair);
+        state.CloseModule(OverlayModule.BrakeTrace);
+        state.Toggle();
+        Require(!state.Snapshot().Running && state.Snapshot().CheckedModules == pair);
+        state.SetModuleEnabled(OverlayModule.BrakeTrace, false);
+        state.Toggle();
+        Require(state.Snapshot().ActiveModules == OverlayModule.Breakdown);
+        state.CloseModule(OverlayModule.Breakdown);
+        Require(!state.Snapshot().Running && state.Snapshot().EnabledModules == OverlayModule.Breakdown);
+        state.Toggle();
+        state.SetModuleEnabled(OverlayModule.BrakeTrace, true);
+        state.SetModuleEnabled(OverlayModule.Breakdown, false);
+        Require(state.Snapshot().CheckedModules == OverlayModule.BrakeTrace);
+        state.Shutdown();
+        Require(!state.Snapshot().Running && state.Snapshot().EnabledModules == OverlayModule.BrakeTrace);
+    }
+
+    private static void DashboardDetails()
+    {
+        var state = new DesktopState();
+        Require(state.SetReference(Known()));
+        var before = state.Snapshot();
+        Require(before.TrackHeading == Track.Track && before.TrackDetails == $"{Track.Configuration} · Reference car");
+        Require(before.TrackStatus == null && before.OverlayNotice == null);
+        state.Accept(Packet(900, Session with { Layout = Track with { Configuration = "Other layout" } }));
+        state.Toggle();
+        var after = state.Snapshot();
+        Require(after.TrackDetails == "Other layout · Different car" && after.TrackStatus == after.CompatibilityText &&
+            after.OverlayNotice == after.CoachingStatus && after.ReferenceDetails == before.ReferenceTrack);
+    }
+
+    private static void SavedReport()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SummaryStore(dir.FullName);
+            store.Enable();
+            Require(!store.HasSavedSummary);
+            store.Save(new SessionSummary(DateTimeOffset.Now, "Test", "Car", "Driver",
+                null, 1, 92, null, 0, []));
+            Require(store.HasSavedSummary);
+            Require(store.Disable() && !store.HasSavedSummary);
+        }
+        finally { dir.Delete(true); }
     }
 
     private static void LayoutCompatibility()
@@ -625,6 +713,19 @@ internal static class DesktopTests
             Feed(state, 200, 450);
             Require(ComparisonCount(state) == 2);
         }
+    }
+
+    private static void UnverifiedLayout()
+    {
+        var state = OpenWaitingOverlay();
+        Feed(state, 200, 450);
+        Require(ComparisonCount(state) == 1);
+        state.Accept(Packet(451, Session with { Layout = Track with { Configuration = "" } }));
+        Require(state.Snapshot() is { Compatibility: Compatibility.Unknown, Feedback: null });
+        Feed(state, 200, 450);
+        Require(ComparisonCount(state) == 1 && state.Snapshot().Feedback == null);
+        Feed(state, 200, 450, Session with { SubSessionId = 11 });
+        Require(ComparisonCount(state) == 2 && state.Snapshot().Feedback == "On target");
     }
 
     private static void ReplaySession()

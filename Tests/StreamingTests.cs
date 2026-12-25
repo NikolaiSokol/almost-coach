@@ -6,6 +6,7 @@ internal static class StreamingTests
     [
         ("Streaming and batch agree on events, evidence, candidates and results", Consistency),
         ("An interrupted active application produces no finalized result", Incomplete),
+        ("Invalid input interrupts even a near-complete stream until reset", InvalidInput),
         ("A pending release merges with a restart before publication", Merge),
         ("Absence waits for the full evidence region", Absence),
         ("Later competing applications prevent early publication", LateAmbiguity),
@@ -16,6 +17,16 @@ internal static class StreamingTests
         ("Pressure uses the peak of both completed, uniquely matched applications", Pressure),
         ("Trace aligns onsets and preserves merged gaps and distinct durations", TraceShape),
         ("Trace retains chronological samples across the CSV seam", TraceSeam),
+        ("Trailing CSV overlap supplies no pedal evidence on either lap", OverlapEvidence),
+        ("On-target and candidate windows include their exact boundaries", MatchBoundaries),
+        ("Five-metre sample gaps permit absence evidence", CoverageBoundary),
+        ("An endpoint touching the padded region still brackets pedal evidence", EvidenceBoundary),
+        ("A CSV prefix onset retains its recorded driver ID and latency", PrefixOnset),
+        ("The detector accepts exact half-percent position steps", StepBoundary),
+        ("An exact 100 ms application qualifies before and after the merge delay", DurationBoundary),
+        ("Extended adjacent matches check competing references across start/finish", ExtendedAcrossFinish),
+        ("An equidistant shared onset cannot resolve an extended pair", ExtendedTie),
+        ("A half-second reapplication groups only after its release settles", TapBoundary),
     ];
 
     private static readonly Layout Layout = new("Test Circuit", "Grand Prix");
@@ -86,6 +97,24 @@ internal static class StreamingTests
         stream.Reset();
         Require(Add(stream, trace.Samples.Take(650)).Count == 0);
         Expect<InvalidDataException>(() => stream.Complete());
+    }
+
+    private static void InvalidInput()
+    {
+        var lap = Trace(0, (300, 335, .6));
+        var stream = New(lap);
+        foreach (var invalid in new[] { new Sample(0, double.NaN), new Sample(.008, 0), new Sample(.9, 0) })
+        {
+            var valid = Add(stream, lap.Samples).Single();
+            Expect<InvalidDataException>(() => stream.Add(invalid));
+            Expect<InvalidOperationException>(() => stream.Complete());
+            Expect<InvalidOperationException>(() => stream.Add(lap.Samples[0]));
+            Require(stream.LatestFeedback == valid && stream.FinalComparison == null);
+            stream.Reset();
+            Require(stream.LatestFeedback == null);
+        }
+        Require(Add(stream, lap.Samples).Single().Kind == MatchKind.OnTarget);
+        Require(stream.Complete().Count == 0);
     }
 
     private static void Merge()
@@ -228,6 +257,116 @@ internal static class StreamingTests
         Require(pair.Driver.SequenceEqual(pair.Reference));
         Require(pair.Driver.Count == 42 && pair.Driver[1].Brake == .6 && pair.Driver[^2].Brake == .4);
         Require(pair.Driver.Zip(pair.Driver.Skip(1)).All(p => p.First.Seconds < p.Second.Seconds));
+    }
+
+    private static void OverlapEvidence()
+    {
+        var clean = Trace(0);
+        var overlap = clean with { Samples = [.. clean.Samples, new(0, .8), new(.001, .8)] };
+        var braking = Trace(0, (50, 80, .5));
+        foreach (var (reference, driver, kind) in new[]
+        {
+            (braking, overlap, MatchKind.DriverDidNotBrake),
+            (overlap, braking, MatchKind.ReferenceDidNotBrake)
+        })
+        {
+            var batch = BrakingComparer.Compare(reference, Layout, driver, Layout, 1000);
+            Require(batch.Matches.Single().Kind == kind);
+            var replay = Run(reference, driver);
+            Require(replay.Events.Single().Kind == kind && replay.Stream.FinalComparison!.Matches.Single().Kind == kind);
+        }
+    }
+
+    private static void MatchBoundaries()
+    {
+        var reference = Trace(0, (150, 170, .5));
+        foreach (var (offset, kind) in new[] { (3, MatchKind.OnTarget), (4, MatchKind.Late), (85, MatchKind.Late) })
+        {
+            var driver = Trace(0, (150 + offset, 170 + offset, .5));
+            var output = Run(reference, driver);
+            Require(output.Events.Single().Kind == kind && output.Stream.FinalComparison!.Matches.Single().Kind == kind);
+        }
+        Require(Run(reference, Trace(0, (236, 256, .5))).Events.All(e => !e.DeltaMetres.HasValue));
+    }
+
+    private static void CoverageBoundary()
+    {
+        var reference = Trace(0, (300, 340, .6));
+        var driver = Trace(0);
+        var stream = new StreamingComparison(reference, Layout, Layout, 5000, Period);
+        Require(Add(stream, driver.Samples).Single().Kind == MatchKind.DriverDidNotBrake);
+        Require(stream.Complete().Count == 0);
+        var sparse = BrakingComparer.Compare(reference, Layout, driver, Layout, 5000.01);
+        Require(sparse.Matches.Single().Evidence == ComparisonEvidence.InsufficientCoverage);
+    }
+
+    private static void StepBoundary()
+    {
+        var lap = new Lap(Enumerable.Range(0, 200).Select(i => new Sample(i / 200d, 0)).ToArray(), Period);
+        Require(BrakingDetector.Detect(lap).Accepted.Count == 0);
+        Expect<InvalidDataException>(() => BrakingDetector.Detect(lap with { Samples = lap.Samples.Skip(1).ToArray() }));
+    }
+
+    private static void EvidenceBoundary()
+    {
+        var reference = Trace(0, (555, 575, .05));
+        // The 469-470 m segment ends exactly 85 m before the reference onset.
+        var result = Run(reference, Trace(0, (469, 470, .01)));
+        Require(result.Events.Single().Evidence == ComparisonEvidence.PedalInputObserved);
+        Require(result.Stream.FinalComparison!.Matches.Single().Evidence == ComparisonEvidence.PedalInputObserved);
+    }
+
+    private static void PrefixOnset()
+    {
+        var lap = Trace(0, (0, 1, .03), (1, 30, .5));
+        var result = Run(lap, lap).Events.Single();
+        Require(result.DriverId == "D1" && result.DistanceSinceOnsetMetres is > 998 and < 999);
+        Require(result.TimeSinceOnsetSeconds is > 16 and < 17 && result.Trace!.Driver.Count == 31);
+    }
+
+    private static void DurationBoundary()
+    {
+        var samples = Trace(0, (30, 36, .07)).Samples;
+        var pending = BrakingDetector.DetectSegment(samples.Take(38).ToArray(), Period);
+        Require(pending.PendingRelease.HasValue && pending.Closed.Length == 0);
+        Require(BrakingDetector.DetectSegment(samples, Period).Closed.Length == 1);
+        Require(BrakingDetector.DetectSegment(samples, Period - .000001).Closed.Length == 0);
+    }
+
+    private static void ExtendedAcrossFinish()
+    {
+        var reference = Trace(0, (150, 170, .5), (260, 280, .5), (940, 960, .5));
+        var driver = Trace(0, (40, 60, .5), (220, 240, .5));
+        var results = RunLive(reference, driver);
+        Require(results.All(e => !e.Ordered && e.Trace is null));
+        Require(results.Count(e => e.Evidence == ComparisonEvidence.CompetingCandidates) == 3);
+    }
+
+    private static void ExtendedTie()
+    {
+        var reference = Trace(0, (142, 162, .5), (252, 272, .5));
+        var results = RunLive(reference, Trace(0, (32, 52, .5), (197, 217, .5)));
+        Require(results.All(e => !e.Ordered && e.Trace is null));
+        Require(results.Count(e => e.Evidence == ComparisonEvidence.CompetingCandidates) == 3);
+    }
+
+    private static void TapBoundary()
+    {
+        var reference = Trace(0, (390, 440, .5));
+        var grouped = RunLive(reference, Trace(0, (390, 440, .5), (453, 483, .07))).Single();
+        Require(grouped.Kind == MatchKind.OnTarget && grouped.PositionMetres > 489);
+        Require(grouped.Trace!.Driver.Any(point => point.Brake == .07));
+        var longer = RunLive(reference, Trace(0, (390, 440, .5), (453, 484, .07)));
+        Require(longer.Length == 3 && longer.All(e => e.Kind == MatchKind.Ambiguous));
+    }
+
+    private static FeedbackEvent[] RunLive(Lap reference, Lap driver)
+    {
+        var coach = new LiveCoaching(reference, Layout);
+        var session = new LiveSession(Layout, 1000, null, "Test car", 1, 1);
+        return Enumerable.Range(10, 550).SelectMany(i => coach.Add(session,
+            new LiveFrame(i, 60, i * Period, 1, 1, driver.Samples[i], 60, true, false, false, 4, false)).Feedback)
+            .Select(f => f.Result).ToArray();
     }
 
     private static void Pressure()

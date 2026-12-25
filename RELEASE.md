@@ -1,18 +1,22 @@
-## Beta 3 · More reliable live feedback and racing line review
+## ALMOST COACH 1.1 Beta 4 · Review every corner
 
-Download **[ALMOST-COACH.exe](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.3/ALMOST-COACH.exe)** for Windows x64. Close the previous version and replace its EXE. The .NET runtime is included. This beta is unsigned. Compare the SHA-256 checksum with the attached file before running.
+[Download ALMOST-COACH.exe for Windows x64](https://github.com/NikolaiSokol/almost-coach/releases/download/v1.1.0-beta.4/ALMOST-COACH.exe) · [Screenshots and setup](https://github.com/NikolaiSokol/almost-coach/tree/v1.1.0-beta.4#readme)
 
-### Fixes since Beta 2
+Close the previous version and replace its EXE. The .NET runtime is included. This beta is unsigned. The attached SHA-256 file lets you verify the download.
 
-- **Live feedback** avoids repeat calls after a brief telemetry outage or replay. A new session can show its first braking result even after a gap.
-- **Racing lines** stay in view when you zoom into a hairpin. Selecting a pass keeps Lap mode active when you change sections.
-- **Recording review** uses recorded timestamps for braking and assigns each release to its section. Uncertain pedal markers and ambiguous best laps are left out. You can cancel a recording analysis even if a live report arrives.
-- **Garage 61** preserves the track layout when driver, car or track names contain separators. Invalid search results no longer enter the cache.
-- **Widgets** check more free positions before overlapping an existing overlay.
+### What's new since Beta 3
 
-Braking thresholds and live matching windows are unchanged.
+- **Dashboard** shows a preview of each widget and remembers your selection. You can leave the overlays closed and still save a session summary.
+- **Section review** puts the track map, driving line, brake and throttle together. Move the cursor over a plot to compare both drivers at the same point. Click to pin it.
+- **Best section** lets you compare your quickest attempt in a corner with the same corner on your best full lap. Entry, mid-corner and exit times follow the selected attempt. Reopen the original recording if an older summary lacks these timings.
 
-[See screenshots and setup instructions](https://github.com/NikolaiSokol/almost-coach/tree/v1.1.0-beta.3#readme)
+### Engine changes
+
+- The coach reuses reference data across laps and skips redundant matching work between brake applications.
+- Better handling of overlapping CSV exports, exact finish crossings, interrupted telemetry and practice resets helps prevent missing or repeated feedback.
+- Missing throttle samples no longer hide an otherwise valid GPS line. Ambiguous lap times stay out of the best-lap comparison.
+
+Braking thresholds and matching windows are unchanged. The engine was checked against recorded laps and simulated live input. This build still needs live testing in iRacing.
 
 ### Before driving
 

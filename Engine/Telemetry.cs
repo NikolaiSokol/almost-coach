@@ -1,5 +1,14 @@
 namespace AlmostCoach;
 
+// Only for round-off at inclusive boundaries. These are much smaller than
+// the telemetry resolution and do not define the allowed sensor noise.
+internal static class MeasurementPrecision
+{
+    internal const double Metres = 1e-9;
+    internal const double Fraction = 1e-14;
+    internal const double Seconds = 1e-10;
+}
+
 public readonly record struct Sample(double LapFraction, double Brake)
 {
     public double? SpeedMps { get; init; }
@@ -18,10 +27,11 @@ public sealed record Lap(IReadOnlyList<Sample> Samples, double SamplePeriodSecon
         for (int i = 1; i < Samples.Count; i++)
         {
             if (Samples[i - 1].LapFraction - Samples[i].LapFraction <= .5) continue;
-            // Some exports already cover the entire lap before a trailing sample.
-            if (1 - Samples[i - 1].LapFraction + Samples[0].LapFraction <= LapDetection.MaxStep)
-                return Samples.Take(i).ToArray();
-            return Samples.Skip(i).Concat(Samples.Take(i)).ToArray();
+            // As in LapDetection, the traversal ends when the unwrapped position
+            // reaches the export origin again. Even a short prefix before it is real.
+            double finish = 1 + Samples[0].LapFraction;
+            return Samples.Skip(i).TakeWhile(s => 1 + s.LapFraction < finish)
+                .Concat(Samples.Take(i)).ToArray();
         }
         return Samples;
     }

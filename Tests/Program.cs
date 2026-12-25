@@ -112,6 +112,15 @@ var tests = new (string Name, Action Run)[]
             "LapDistPct,Brake,Brake\n0,.2,.3\n.001,0,0" })
             WithFile("malformed.csv", content, path => Throws<InvalidDataException>(() => Garage61.Read(path)));
     }),
+    ("Conflicting optional CSV channels cannot supply a fabricated trace", () =>
+        WithFile("channels.csv", "LapDistPct,Brake,Throttle,THROTTLE,Speed\n0,.2,1,0,30\n.001,.3,.9,0,29",
+            path =>
+            {
+                var lap = Garage61.Read(path).Telemetry;
+                Equal<double?>(null, lap.Samples[0].Throttle);
+                Near(30, lap.Samples[0].SpeedMps!.Value);
+                Near(.3, lap.Samples[1].Brake);
+            })),
     ("Metadata-free CSV and numerical spill", () =>
         WithFile("lap.csv", "Note,Brake,LapDistPct\n\"has, comma\",-3e-9,0\nend,1.00000001,.001",
             path =>
@@ -152,7 +161,8 @@ var tests = new (string Name, Action Run)[]
     })
 };
 
-tests = [.. tests, .. StreamingTests.Cases, .. LiveTests.Cases, .. DesktopTests.Cases, .. GarageTests.Cases, .. CornerTests.Cases, .. RecordingTests.Cases];
+tests = [.. tests, .. StreamingTests.Cases, .. LiveTests.Cases, .. DesktopTests.Cases, .. GarageTests.Cases,
+    .. CornerTests.Cases, .. RecordingTests.Cases, .. MeasurementRegressionTests.Cases, .. EngineStressTests.Cases];
 int failures = 0;
 foreach (var (name, run) in tests)
 {

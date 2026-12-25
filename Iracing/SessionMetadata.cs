@@ -24,30 +24,34 @@ internal static class SessionMetadata
 
     internal static LiveSession Parse(string yaml)
     {
-        var lines = yaml.Replace("\r", "").Split('\n');
+        var lines = yaml.TrimStart('\uFEFF').Replace("\r", "").Split('\n');
         var weekend = ReadSection(lines, "WeekendInfo");
         var drivers = ReadSection(lines, "DriverInfo");
         string trackName = weekend.GetValueOrDefault("TrackDisplayName") ?? "";
-        string configuration = weekend.GetValueOrDefault("TrackConfigName") ?? "";
+        string? configuration = weekend.GetValueOrDefault("TrackConfigName");
         // The SDK leaves TrackConfigName blank for Monza Grand Prix. TrackName still
         // identifies its documented monza/full layout independently of the reference.
-        if (configuration.Length == 0 &&
+        if (configuration == "" &&
             string.Equals(trackName, "Autodromo Nazionale Monza", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(weekend.GetValueOrDefault("TrackName"), "monza full", StringComparison.OrdinalIgnoreCase))
             configuration = "Grand Prix";
-        var track = new Layout(trackName, configuration);
+        var track = new Layout(trackName, configuration ?? "");
         int driverIndex = Integer(drivers.GetValueOrDefault("DriverCarIdx"), -1);
         return new LiveSession(track, Length(weekend.GetValueOrDefault("TrackLength")) ?? double.NaN,
             Length(weekend.GetValueOrDefault("TrackLengthOfficial")),
             ReadCar(lines, driverIndex, drivers.GetValueOrDefault("DriverCarScreenName")),
-            Integer(weekend.GetValueOrDefault("SessionID"), 0),
-            Integer(weekend.GetValueOrDefault("SubSessionID"), 0));
+            // Zero is meaningful for solo practice. Unknown IDs must not
+            // authorize the Active Reset heuristic.
+            Integer(weekend.GetValueOrDefault("SessionID"), -1),
+            Integer(weekend.GetValueOrDefault("SubSessionID"), -1));
     }
 
-    private static Dictionary<string, string> ReadSection(string[] lines, string name)
+    private static Dictionary<string, string?> ReadSection(string[] lines, string name)
     {
-        var data = new Dictionary<string, string>(StringComparer.Ordinal);
-        int start = Array.FindIndex(lines, line => line == name + ":");
+        var data = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string header = name + ":";
+        int start = Array.IndexOf(lines, header);
+        if (start != Array.LastIndexOf(lines, header)) return data;
         int? indent = null;
         for (int i = start + 1; start >= 0 && i < lines.Length; i++)
         {
@@ -64,7 +68,7 @@ internal static class SessionMetadata
                 string key = keyValue[..separator];
                 // Duplicate keys are ambiguous. Keep the field unusable.
                 if (!data.TryAdd(key, Scalar(keyValue[(separator + 1)..])))
-                    data[key] = "";
+                    data[key] = null;
             }
         }
         return data;
